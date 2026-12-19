@@ -6,18 +6,31 @@ from the iPhone 3GS and the iPad 1 (iOS 5.0 to 10.3.3), arm64 from the iPhone 5s
 today's), in one fat executable.
 
 Port by **Computershik** -- news and builds in the Telegram channel [t.me/cmplog](https://t.me/cmplog).
-After the port to Windows 10 Mobile, [renpy-w10m](../renpy-w10m), whose way it follows.
+After the port to Windows 10 Mobile, [renpy-w10m](https://github.com/Computershik73/renpy-w10m),
+whose way it follows.
+
+**Download:** the debs and the ipa of every release are on the
+[releases page](https://github.com/Computershik73/renpy-ios/releases).
 
 One app holds the engine, a launcher that lists the games on the device, and two bundled games:
 The Question and the Ren'Py Tutorial. Tapping a game restarts Ren'Py in the same process with
 that game. Leaving the game brings you back to the launcher.
 
-Status (2026-12-18): runs on an iPad 2 with iOS 6.1.3 (armv7): the launcher, The Question and
+Status (2026-12-20): runs on an iPad 2 with iOS 6.1.3 (armv7): the launcher, The Question and
 the Tutorial, touch, a swipe back to the launcher, and switching games, on OpenGL ES 2 at the
 full 1024x768 screen. The arm64 slice builds and passes its checks, but has not run yet. The app
 is landscape only: visual novels are wide, and a portrait game is letterboxed.
 
+The [Umineko fan port](https://t.me/innocence_translations/789) works too: its opening plays at
+30 frames a second and it saves in a couple of seconds. Its movies are VP9, though, which the
+launcher makes over into H.264 for the device's hardware before they play well (see
+[Big games on small devices](#big-games-on-small-devices)): that takes a while, once -- about
+40 minutes on an iPad 2 for Umineko's 232 movies. A game started before then plays its movies
+decoded by the CPU, which stutters.
+
 ## Packages
+
+From the [releases page](https://github.com/Computershik73/renpy-ios/releases):
 
 | File | For |
 |---|---|

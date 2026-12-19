@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 01:52:40 +0400
+Subject: [PATCH] libmpdec: 32-bit ARM in a universal build
+
+A universal build (UNIVERSAL, as Apple's platforms build _decimal) knew
+arm64 and the Intel and PowerPC cpus. armv7 iOS is the same build with
+another slice: CONFIG_32, in ANSI C.
+---
+ Modules/_decimal/libmpdec/mpdecimal.h | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/Modules/_decimal/libmpdec/mpdecimal.h b/Modules/_decimal/libmpdec/mpdecimal.h
+index 24c280b..8ef1c62 100644
+--- a/Modules/_decimal/libmpdec/mpdecimal.h
++++ b/Modules/_decimal/libmpdec/mpdecimal.h
+@@ -115,6 +115,9 @@ const char *mpd_version(void);
+   #elif defined(__arm64__)
+     #define CONFIG_64
+     #define ANSI
++  #elif defined(__arm__)
++    #define CONFIG_32
++    #define ANSI
+   #else
+     #error "unknown architecture for universal build."
+   #endif

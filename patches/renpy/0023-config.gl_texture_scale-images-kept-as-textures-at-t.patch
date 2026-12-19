@@ -1,0 +1,192 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:07:26 +0400
+Subject: [PATCH] config.gl_texture_scale: images kept as textures at the size
+ the screen shows them
+
+Where a device has little video memory and a small screen, a game made
+for a bigger one fills the memory with pictures larger than the screen
+can show. config.gl_texture_scale (a float, or "auto": the drawable
+size over the virtual size, whole when within 10%) loads an image's
+texture that much smaller: the premultiplying draw that loading already
+does scales it, the mesh keeps the image's size and samples 0 to 1, so
+it is drawn where it was. Premultiplied surfaces and those under 64
+pixels stay whole. Texture accounting counts the texture's own size.
+None by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/config.py          |  8 ++++++++
+ renpy/gl2/gl2draw.pyx    | 13 +++++++++++++
+ renpy/gl2/gl2texture.pxd |  4 ++++
+ renpy/gl2/gl2texture.pyx | 40 ++++++++++++++++++++++++++++++----------
+ 4 files changed, 55 insertions(+), 10 deletions(-)
+
+diff --git a/renpy/config.py b/renpy/config.py
+index 5170493ef..c0f648600 100644
+--- a/renpy/config.py
++++ b/renpy/config.py
+@@ -139,6 +139,14 @@ image_cache_size = None
+ # The size of the image cache, in megabytes.
+ image_cache_size_mb = 400
+ 
++# Images loaded as textures smaller than they are, by this much (a float
++# below 1), or by as much as the screen shows the game smaller than its size
++# ("auto"), to keep video memory where a device has little: a 1920x1080 game
++# on a 1024x768 iPad 2 keeps its pictures at 0.53 of their size, a quarter of
++# the memory, and the screen can show no more of them. None, or 1.0, keeps
++# them whole.
++gl_texture_scale = None
++
+ # The number of threads to use for parallel image decoding during preloading.
+ # Set to 0 for automatic (based on CPU count, capped as below and always leaving
+ # at least 2 free) or 1 to disable parallel decoding.
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index 392f559fb..ad862a546 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -854,6 +854,19 @@ cdef class GL2Draw:
+ 
+         renpy.display.log.write("Screen sizes: virtual=%r physical=%r drawable=%r" % (self.virtual_size, self.physical_size, self.drawable_size))
+ 
++        # Images as textures no bigger than the screen shows them.
++        scale = renpy.config.gl_texture_scale
++        if scale == "auto":
++            dwidth, dheight = self.drawable_size
++            scale = min(1.0, 1.0 * dwidth / vwidth, 1.0 * dheight / vheight) if vwidth and vheight else 1.0
++            # Within a few percent, the whole size is as good.
++            if scale > 0.9:
++                scale = 1.0
++        scale = float(scale or 1.0)
++        if self.texture_loader.upload_scale != scale:
++            renpy.display.log.write("Images are loaded as textures at %.3f of their size." % scale)
++        self.texture_loader.upload_scale = scale
++
+         # Update the preferences.
+         renpy.game.preferences.fullscreen = fullscreen
+         renpy.game.interface.fullscreen = fullscreen
+diff --git a/renpy/gl2/gl2texture.pxd b/renpy/gl2/gl2texture.pxd
+index 1b5b6206b..78efb386a 100644
+--- a/renpy/gl2/gl2texture.pxd
++++ b/renpy/gl2/gl2texture.pxd
+@@ -99,6 +99,10 @@ cdef class TextureLoader:
+     # Whether surfaces are uploaded through a pixel buffer object.
+     cdef public bint pixel_buffers
+ 
++    # How much smaller than their surfaces images are kept as textures, where
++    # the screen shows them smaller anyway: config.gl_texture_scale.
++    cdef public double upload_scale
++
+ 
+ cdef class GLTexture(GL2Model):
+ 
+diff --git a/renpy/gl2/gl2texture.pyx b/renpy/gl2/gl2texture.pyx
+index d5d2abc75..a7687e682 100644
+--- a/renpy/gl2/gl2texture.pyx
++++ b/renpy/gl2/gl2texture.pyx
+@@ -174,6 +174,9 @@ cdef class TextureLoader:
+         glsl_version = draw.info.get("glsl_version", None) or 0
+         self.es2 = draw.gles and glsl_version < 300
+         self.limited_npot = self.es2 and "GL_OES_texture_npot" not in draw.gl_extensions
++
++        if not self.upload_scale:
++            self.upload_scale = 1.0
+         self.row_length = not self.es2 or "GL_EXT_unpack_subimage" in draw.gl_extensions
+ 
+         # Not with ANGLE, whether it is the angle2 renderer or OpenGL ES that
+@@ -816,6 +819,18 @@ cdef class GLTexture(GL2Model):
+         cdef GLuint source = 0
+         cdef GLStateCache sc = draw.state_cache
+         cdef bint direct = False
++        cdef int tw = self.width
++        cdef int th = self.height
++        cdef double scale = self.loader.upload_scale
++
++        # Kept smaller than the surface, where the screen shows it smaller
++        # (config.gl_texture_scale): the mesh keeps the image's size and
++        # samples the texture from 0 to 1, so it is drawn where it was. The
++        # premultiplying draw scales it; a premultiplied surface, uploaded
++        # as it is, and a small one stay whole.
++        if premultiply and scale < 1.0 and s.w >= 64 and s.h >= 64:
++            tw = max(1, <int> (self.width * scale + 0.5))
++            th = max(1, <int> (self.height * scale + 0.5))
+ 
+         texture_size = 0
+         glGenTextures(1, &texture)
+@@ -828,17 +843,18 @@ cdef class GLTexture(GL2Model):
+ 
+                 # Premultiplying draws without depth, so this can draw into the texture directly even where
+                 # render-to-texture with depth has to copy.
+-                direct = self.can_render_directly(self.width, self.height, 0)
++                direct = self.can_render_directly(tw, th, 0)
+ 
+                 # Level zero is defined either way, as the copy path copies into it.
+-                texture_size = self.allocate_texture(texture, self.width, self.height, self.properties, True)
++                texture_size = self.allocate_texture(texture, tw, th, self.properties, True)
+                 self.bind_render_target(texture, direct, 0)
+ 
+                 glGenTextures(1, &source)
+                 glBindTexture(GL_TEXTURE_2D, source)
+ 
+-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
++                # Scaled down, it is sampled between the pixels.
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR if tw != self.width else GL_NEAREST)
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR if tw != self.width else GL_NEAREST)
+                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+             else:
+@@ -852,7 +868,7 @@ cdef class GLTexture(GL2Model):
+             if source:
+                 mesh = Mesh2.texture_rectangle(-1.0, -1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0)
+ 
+-                glViewport(0, 0, self.width, self.height)
++                glViewport(0, 0, tw, th)
+                 glEnable(GL_BLEND)
+ 
+                 sc.set_blend(GL_FUNC_ADD, GL_FUNC_ADD, GL_SRC_ALPHA, GL_ZERO, GL_ONE, GL_ZERO)
+@@ -861,7 +877,7 @@ cdef class GLTexture(GL2Model):
+                 draw.invalidate_depth()
+                 self.finish_render_target(texture, direct)
+ 
+-            self.mipmap_texture(texture, self.width, self.height, self.properties)
++            self.mipmap_texture(texture, tw, th, self.properties)
+             self.set_number(texture)
+             self.loaded = True
+             self.surface = None
+@@ -995,6 +1011,8 @@ cdef class GLTexture(GL2Model):
+         # Store the texture size that was loaded.
+         self.texture_width = tw
+         self.texture_height = th
++        cdef int full_w = tw
++        cdef int full_h = th
+ 
+         cdef int level = 0
+ 
+@@ -1008,10 +1026,12 @@ cdef class GLTexture(GL2Model):
+             level += 1
+             glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL)
+ 
++        # What it takes: the texture's own size, which a scaled down image's
++        # is smaller than the image.
+         if self.has_mipmaps():
+-            texture_size = int(self.width * self.height * 4 * 1.34)
++            texture_size = int(full_w * full_h * 4 * 1.34)
+         else:
+-            texture_size = int(self.width * self.height * 4)
++            texture_size = int(full_w * full_h * 4)
+ 
+         self.loader.total_texture_size += texture_size
+ 
+@@ -1088,9 +1108,9 @@ cdef class GLTexture(GL2Model):
+                     if self.has_mipmaps():
+                         texture_size = int(texture_size * 1.34)
+                 elif self.has_mipmaps():
+-                    texture_size = int(self.width * self.height * 4 * 1.34)
++                    texture_size = int(self.texture_width * self.texture_height * 4 * 1.34)
+                 else:
+-                    texture_size = int(self.width * self.height * 4)
++                    texture_size = int(self.texture_width * self.texture_height * 4)
+ 
+                 self.loader.total_texture_size -= texture_size
+ 

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:29:20 +0400
+Subject: [PATCH] iOS: nothing drawn with OpenGL ES once the app is off the
+ screen
+
+UIKit tells the app it has left the screen while SDL pumps events, in
+the middle of Ren'Py's frame, and check_suspend hears of it only when
+the frame is done. A game that animates went on to draw that frame --
+Umineko's opening when the screen locked -- and iOS ended it for
+drawing in the background. Interface.gl_paused asks the shell
+(_renpy_ios.in_background); while it says so, frames are not drawn
+and textures not loaded, until check_suspend takes over.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/core.py | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 11dca807b..0ef4a9caa 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1388,6 +1388,21 @@ class Interface:
+             android.init()
+             pygame.event.get()
+ 
++    def gl_paused(self):
++        """
++        iOS: whether the app is off the screen, where a frame drawn with
++        OpenGL ES, or a texture loaded, ends it. UIKit says so while SDL
++        pumps events, in the middle of a frame, and check_suspend hears of it
++        a frame later: until it does, nothing is drawn.
++        """
++
++        if not renpy.ios_shell:
++            return False
++
++        import _renpy_ios  # type: ignore
++
++        return _renpy_ios.in_background()
++
+     def draw_screen(self, root_widget, fullscreen_video, draw):
+         try:
+             renpy.display.render.per_frame = True
+@@ -1401,7 +1416,7 @@ class Interface:
+             renpy.config.screen_height,
+         )
+ 
+-        if draw:
++        if draw and not self.gl_paused():
+             renpy.display.draw.draw_screen(surftree)
+ 
+         if renpy.emscripten:
+@@ -2555,7 +2570,7 @@ class Interface:
+ 
+         assert renpy.display.draw is not None
+ 
+-        while renpy.display.draw.ready_one_texture():
++        while not self.gl_paused() and renpy.display.draw.ready_one_texture():
+             yield
+ 
+     def run_prediction_task(self, root_widget: Displayable):

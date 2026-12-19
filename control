@@ -1,0 +1,11 @@
+Package: ru.computershik.renpy
+Name: Ren'Py
+Version: 0
+Architecture: iphoneos-arm
+Description: The Ren'Py visual novel engine, for iOS 5 and later.
+ One app runs every Ren'Py game copied onto the device.
+Maintainer: Computershik
+Author: Computershik
+Section: Games
+Depends: firmware (>= 5.0)
+Homepage: https://t.me/cmplog

@@ -1,0 +1,6 @@
+#!/bin/sh
+# SpringBoard learns of the new app without a respring.
+if [ -x /usr/bin/uicache ]; then
+    su mobile -c /usr/bin/uicache 2>/dev/null || /usr/bin/uicache 2>/dev/null
+fi
+exit 0

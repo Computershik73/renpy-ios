@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 22:01:22 +0400
+Subject: [PATCH] iOS (renpy-ios): landscape only
+
+renpy-ios's app now allows landscape alone, and every game asks for it:
+before iOS 8 an interface already on the screen turns only when the device
+does, so a landscape game started with the device upright was drawn across
+a portrait screen. A portrait game is letterboxed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/gl2/gl2draw.pyx | 10 +++-------
+ 1 file changed, 3 insertions(+), 7 deletions(-)
+
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index b38a3f9b3..392f559fb 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -569,14 +569,10 @@ cdef class GL2Draw:
+             pwidth = 0
+             pheight = 0
+ 
+-            # renpy-ios runs every game in one app, whose Info.plist allows
+-            # every orientation: the game's shape decides, as on Windows 10
+-            # Mobile.
++            # renpy-ios is a landscape app (its Info.plist): every game, a
++            # portrait one letterboxed.
+             if renpy.ios_shell:
+-                if vwidth >= vheight:
+-                    pygame.display.hint("SDL_ORIENTATIONS", "LandscapeLeft LandscapeRight")
+-                else:
+-                    pygame.display.hint("SDL_ORIENTATIONS", "Portrait PortraitUpsideDown")
++                pygame.display.hint("SDL_ORIENTATIONS", "LandscapeLeft LandscapeRight")
+             gles = True
+ 
+         else:

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 01:50:18 +0400
+Subject: [PATCH] UIKit: message boxes before iOS 8, with UIAlertView
+
+SDL 3 shows message boxes with UIAlertController, which iOS 8 brought.
+Before it, UIAlertView, with a delegate that reports the button, as SDL 2
+did.
+---
+ src/video/uikit/SDL_uikitmessagebox.m | 67 ++++++++++++++++++++++++++-
+ 1 file changed, 66 insertions(+), 1 deletion(-)
+
+diff --git a/src/video/uikit/SDL_uikitmessagebox.m b/src/video/uikit/SDL_uikitmessagebox.m
+index da6b62d..69fe0b9 100644
+--- a/src/video/uikit/SDL_uikitmessagebox.m
++++ b/src/video/uikit/SDL_uikitmessagebox.m
+@@ -49,6 +49,66 @@ static void UIKit_WaitUntilMessageBoxClosed(const SDL_MessageBoxData *messagebox
+     }
+ }
+ 
++#ifndef SDL_PLATFORM_TVOS
++/* Before iOS 8 there is no UIAlertController: UIAlertView, with a delegate
++   that says which button was tapped. */
++@interface SDLAlertViewDelegate : NSObject <UIAlertViewDelegate>
++@property(nonatomic, assign) int *clickedIndex;
++@property(nonatomic, assign) const SDL_MessageBoxData *data;
++@end
++
++@implementation SDLAlertViewDelegate
++- (void)alertView:(UIAlertView *)alertView didDismissWithButtonIndex:(NSInteger)buttonIndex
++{
++    if (buttonIndex < 0 || buttonIndex >= self.data->numbuttons) {
++        buttonIndex = 0;
++    }
++    if (self.data->flags & SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT) {
++        buttonIndex = self.data->numbuttons - 1 - buttonIndex;
++    }
++    *self.clickedIndex = (int)buttonIndex;
++}
++@end
++
++static BOOL UIKit_ShowMessageBoxAlertView(const SDL_MessageBoxData *messageboxdata, int *buttonID)
++{
++    int i;
++    int clickedindex = messageboxdata->numbuttons;
++    SDLAlertViewDelegate *delegate = [[SDLAlertViewDelegate alloc] init];
++    UIAlertView *alert = [[UIAlertView alloc] init];
++
++    if (messageboxdata->numbuttons <= 0) {
++        return NO;
++    }
++
++    delegate.clickedIndex = &clickedindex;
++    delegate.data = messageboxdata;
++    alert.delegate = delegate;
++    alert.title = messageboxdata->title ? [NSString stringWithUTF8String:messageboxdata->title] : @"";
++    alert.message = messageboxdata->message ? [NSString stringWithUTF8String:messageboxdata->message] : @"";
++
++    for (i = 0; i < messageboxdata->numbuttons; i++) {
++        const SDL_MessageBoxButtonData *sdlButton;
++        if (messageboxdata->flags & SDL_MESSAGEBOX_BUTTONS_RIGHT_TO_LEFT) {
++            sdlButton = &messageboxdata->buttons[messageboxdata->numbuttons - 1 - i];
++        } else {
++            sdlButton = &messageboxdata->buttons[i];
++        }
++        [alert addButtonWithTitle:[NSString stringWithUTF8String:sdlButton->text]];
++    }
++
++    [alert show];
++
++    UIKit_WaitUntilMessageBoxClosed(messageboxdata, &clickedindex);
++    alert.delegate = nil;
++
++    UIKit_ForceUpdateHomeIndicator();
++
++    *buttonID = messageboxdata->buttons[clickedindex].buttonID;
++    return YES;
++}
++#endif // !SDL_PLATFORM_TVOS
++
+ static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messageboxdata, int *buttonID) API_AVAILABLE(ios(8.0))
+ {
+     int i;
+@@ -150,10 +210,15 @@ static void SDLCALL UIKit_ShowMessageBoxMainThreadCallback(void *userdata)
+ {
+     @autoreleasepool {
+         UIKit_ShowMessageBoxData *data = (UIKit_ShowMessageBoxData *) userdata;
+-        // UIAlertController is iOS 8's; before it there is no message box.
++        // UIAlertController is iOS 8's; before it, UIAlertView.
+         if (@available(iOS 8.0, tvOS 9.0, *)) {
+             data->result = UIKit_ShowMessageBoxAlertController(data->messageboxdata, data->buttonID);
+         }
++#ifndef SDL_PLATFORM_TVOS
++        else {
++            data->result = UIKit_ShowMessageBoxAlertView(data->messageboxdata, data->buttonID);
++        }
++#endif
+     }
+ }
+ 

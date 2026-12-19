@@ -1,0 +1,10 @@
+# Everything here is read by tools on Linux (WSL): line ends stay LF on
+# every checkout.
+* text=auto eol=lf
+
+# Patches apply byte for byte to the trees they were made from.
+*.patch -text
+*.diff -text
+
+*.png binary
+*.ttf binary

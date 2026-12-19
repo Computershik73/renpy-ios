@@ -1,0 +1,22 @@
+
+LIBRARY_NAME += libz
+libz_LINKAGE_TYPE = static
+libz_INSTALL = 0
+libz_USE_MODULES = 0
+libz_CFLAGS = $(SLICE_CFLAGS) -O3 -DHAVE_UNISTD_H -DHAVE_STDARG_H
+libz_FILES =
+libz_FILES += $(SRC_zlib)/adler32.c
+libz_FILES += $(SRC_zlib)/compress.c
+libz_FILES += $(SRC_zlib)/crc32.c
+libz_FILES += $(SRC_zlib)/deflate.c
+libz_FILES += $(SRC_zlib)/gzclose.c
+libz_FILES += $(SRC_zlib)/gzlib.c
+libz_FILES += $(SRC_zlib)/gzread.c
+libz_FILES += $(SRC_zlib)/gzwrite.c
+libz_FILES += $(SRC_zlib)/infback.c
+libz_FILES += $(SRC_zlib)/inffast.c
+libz_FILES += $(SRC_zlib)/inflate.c
+libz_FILES += $(SRC_zlib)/inftrees.c
+libz_FILES += $(SRC_zlib)/trees.c
+libz_FILES += $(SRC_zlib)/uncompr.c
+libz_FILES += $(SRC_zlib)/zutil.c

@@ -1,0 +1,15 @@
+# What the build makes (build/; Theos's objects and the sources are in
+# ~/.cache/renpy-ios), the trees the patches are made in (work/), and the
+# Ren'Py tree: a git worktree of ../renpy on branch ios-port.
+/build/
+/work/
+/engine/
+/.theos/
+/packages/
+
+# Signing material.
+*.p12
+*.pfx
+
+__pycache__/
+/app/build-number.txt

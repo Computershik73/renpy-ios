@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:21:08 +0400
+Subject: [PATCH] Loader: archive entries in one number, lower-case names
+ shared, the file tree when asked for
+
+A game with 150,000 files in its archives (Umineko, its voices) kept
+94 MB in the loader's structures on a PC, more than half of what an
+iPad 2 lets Ren'Py have. Now 37 MB:
+- an archive's entry for a file in one piece, without a prefix, is kept
+  as offset << 40 | length (compact_index, for every handler's index);
+  load_from_archive reads both forms;
+- loadable_cache and lower_map are keyed by the name itself where its
+  lower-case, NFC form is the name (lower_name), not by a copy;
+- the tree of files for importlib.resources is made by get_tree when
+  first asked for, instead of for every game.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/importer.py |   2 +-
+ renpy/loader.py   | 109 +++++++++++++++++++++++++++++++++++-----------
+ 2 files changed, 85 insertions(+), 26 deletions(-)
+
+diff --git a/renpy/importer.py b/renpy/importer.py
+index f66d3e4a6..1e6a4461e 100644
+--- a/renpy/importer.py
++++ b/renpy/importer.py
+@@ -130,7 +130,7 @@ class RenpyResourceReader(importlib.resources.abc.TraversableResources):
+ 
+         path = self.path[6:]
+ 
+-        rv = RenpyPath("", renpy.loader.tree)  # type:ignore[reportAbstractUsage]
++        rv = RenpyPath("", renpy.loader.get_tree())  # type:ignore[reportAbstractUsage]
+ 
+         for i in path.strip("/").split("/"):
+             rv = rv / i
+diff --git a/renpy/loader.py b/renpy/loader.py
+index 4e45494fb..12c2ab60f 100644
+--- a/renpy/loader.py
++++ b/renpy/loader.py
+@@ -232,6 +232,41 @@ class RPAv1ArchiveHandler(object):
+ archive_handlers.append(RPAv1ArchiveHandler)
+ 
+ 
++# An archive's entry for a file in one piece, without a prefix, is kept as
++# offset << ARCHIVE_SHIFT | length: one number instead of a list, a tuple and
++# two numbers. A game with 150,000 files in its archives (Umineko) kept 45 MB
++# in them on a PC, half that on a phone.
++ARCHIVE_SHIFT = 40
++
++
++def compact_index(index):
++    """
++    Packs the one-piece entries of an archive's `index` in place, as
++    load_from_archive reads them.
++    """
++
++    limit = 1 << ARCHIVE_SHIFT
++
++    for k, v in index.items():
++        if type(v) is not int and len(v) == 1 and len(v[0]) == 2 and 0 <= v[0][1] < limit and v[0][0] >= 0:
++            index[k] = (v[0][0] << ARCHIVE_SHIFT) | v[0][1]
++
++
++def lower_name(fn):
++    """
++    The name `fn` is looked up by: lower case, NFC. When that is `fn` itself
++    -- most names --, `fn` is returned, not a copy of it, so the maps keyed
++    by it keep one string where they kept two.
++    """
++
++    rv = unicodedata.normalize("NFC", fn.lower())
++
++    if rv == fn:
++        return fn
++
++    return rv
++
++
+ def index_files():
+     """
+     Bootstraps the various file indexes.
+@@ -246,10 +281,10 @@ def index_files():
+         find_apks()
+ 
+     for _dir, fn in listdirfiles():
+-        lower_map[unicodedata.normalize("NFC", fn.lower())] = fn
++        lower_map[lower_name(fn)] = fn
+ 
+     for fn in remote_files:
+-        lower_map[unicodedata.normalize("NFC", fn.lower())] = fn
++        lower_map[lower_name(fn)] = fn
+ 
+ 
+ def index_archives():
+@@ -273,6 +308,7 @@ def index_archives():
+ 
+                 f.seek(0, 0)
+                 index = handler.read_index(f)
++                compact_index(index)
+                 archives.append((fn, index))
+                 break
+ 
+@@ -321,7 +357,36 @@ scandirfiles_callbacks = []
+ type TreeEntry = dict[str, "TreeEntry"] | Literal[True]
+ tree: TreeEntry = {}
+ """This is a tree of files and directories, used to allow resource traversal. directories are represented as
+-   dicts, and files as True."""
++   dicts, and files as True. It is made by get_tree, when first needed: it held a string and a dict entry for
++   every file of a game, which almost no game asks for."""
++
++
++def get_tree() -> TreeEntry:
++    """
++    Returns `tree`, made from the files known now if it is empty.
++    """
++
++    if tree:
++        return tree
++
++    for _dir, fn in listdirfiles():
++        parts = fn.split("/")
++        rest = parts[-1]
++        first = parts[:-1]
++
++        t = tree
++        for i in first:
++            assert t is not True
++
++            if (i not in t) or (t[i] is True):
++                t[i] = {}
++
++            t = t[i]
++
++        assert t is not True
++        t[rest] = True
++
++    return tree
+ 
+ 
+ def scandirfiles():
+@@ -332,6 +397,9 @@ def scandirfiles():
+ 
+     seen = set()
+ 
++    # The tree used to traverse files is made again by get_tree, when needed.
++    tree.clear()
++
+     def add(dn, fn, files, seen):
+         fn = str(fn)
+ 
+@@ -346,25 +414,7 @@ def scandirfiles():
+ 
+         files.append((dn, fn))
+         seen.add(fn)
+-        loadable_cache[unicodedata.normalize("NFC", fn.lower())] = True
+-
+-        # Build the tree used to traverse files.
+-
+-        parts = fn.split("/")
+-        rest = parts[-1]
+-        first = parts[:-1]
+-
+-        t = tree
+-        for i in first:
+-            assert t is not True
+-
+-            if (i not in t) or (t[i] is True):
+-                t[i] = {}
+-
+-            t = t[i]
+-
+-        assert t is not True
+-        t[rest] = True
++        loadable_cache[lower_name(fn)] = True
+ 
+     for i in scandirfiles_callbacks:
+         i(add, seen)
+@@ -556,9 +606,18 @@ def load_from_archive(name):
+         if name not in index:
+             continue
+ 
+-        # Direct path.
+-        if len(index[name]) == 1 and len(index[name][0]) == 2:
+-            offset, dlen = index[name][0]
++        entry = index[name]
++
++        # Direct path: packed by compact_index, or one piece.
++        if type(entry) is int:
++            offset = entry >> ARCHIVE_SHIFT
++            dlen = entry & ((1 << ARCHIVE_SHIFT) - 1)
++
++            stream = IOSubFile(afn, base=offset, length=dlen, name=name)
++            return io.BufferedReader(stream)
++
++        if len(entry) == 1 and len(entry[0]) == 2:
++            offset, dlen = entry[0]
+ 
+             stream = IOSubFile(afn, base=offset, length=dlen, name=name)
+             return io.BufferedReader(stream)

@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 21:55:55 +0400
+Subject: [PATCH] UIKit: a window turns to an orientation it allows when it
+ shows
+
+A landscape-only window shown while the device is held upright stayed
+upright before iOS 8, and the game was drawn letterboxed across a portrait
+screen: UIKit turns an interface already on the screen only when the
+device turns, and the launch screen, which allows every orientation, was
+on top when the window appeared. UIKit_EnforceSupportedOrientation, called
+when a window shows and once the launch screen is gone, tells UIKit the
+device turned (UIDevice's orientation) and asks it to follow; iOS 16 and
+later take a geometry request of the window's scene instead.
+---
+ src/video/uikit/SDL_uikitappdelegate.m |  6 +++
+ src/video/uikit/SDL_uikitwindow.h      |  1 +
+ src/video/uikit/SDL_uikitwindow.m      | 51 ++++++++++++++++++++++++++
+ 3 files changed, 58 insertions(+)
+
+diff --git a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/uikit/SDL_uikitappdelegate.m
+index 666582a..fe4a2a6 100644
+--- a/src/video/uikit/SDL_uikitappdelegate.m
++++ b/src/video/uikit/SDL_uikitappdelegate.m
+@@ -550,6 +550,12 @@ API_AVAILABLE(ios(13.0))
+         completion:^(BOOL finished) {
+           window.hidden = YES;
+           UIKit_ForceUpdateHomeIndicator(); // Wait for launch screen to hide so settings are applied to the actual view controller.
++          // The launch screen allowed every orientation; the game's window
++          // may not.
++          SDL_Window *focus = SDL_GetKeyboardFocus();
++          if (focus) {
++              UIKit_EnforceSupportedOrientation(focus);
++          }
+         }];
+ }
+ 
+diff --git a/src/video/uikit/SDL_uikitwindow.h b/src/video/uikit/SDL_uikitwindow.h
+index 79b969c..75b77d3 100644
+--- a/src/video/uikit/SDL_uikitwindow.h
++++ b/src/video/uikit/SDL_uikitwindow.h
+@@ -30,6 +30,7 @@ extern bool UIKit_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_P
+ extern void UIKit_SetWindowTitle(SDL_VideoDevice *_this, SDL_Window *window);
+ extern void UIKit_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window);
+ extern void UIKit_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window);
++extern void UIKit_EnforceSupportedOrientation(SDL_Window *window);
+ extern void UIKit_HideWindow(SDL_VideoDevice *_this, SDL_Window *window);
+ extern void UIKit_RaiseWindow(SDL_VideoDevice *_this, SDL_Window *window);
+ extern void UIKit_SetWindowBordered(SDL_VideoDevice *_this, SDL_Window *window, bool bordered);
+diff --git a/src/video/uikit/SDL_uikitwindow.m b/src/video/uikit/SDL_uikitwindow.m
+index 3867d8e..aed1b36 100644
+--- a/src/video/uikit/SDL_uikitwindow.m
++++ b/src/video/uikit/SDL_uikitwindow.m
+@@ -234,11 +234,62 @@ void UIKit_SetWindowSize(SDL_VideoDevice *_this, SDL_Window *window)
+ #endif
+ }
+ 
++/* Turns the interface to an orientation the window allows, when it shows in
++   one it does not: a landscape game started with the device held upright.
++   Before iOS 8 UIKit turns an interface already on the screen only when the
++   device itself turns, so it is told the device turned (UIDevice's
++   orientation, by key-value coding, as apps of that time did) and asked to
++   follow; iOS 16 and later take a geometry request of the window's scene. */
++void UIKit_EnforceSupportedOrientation(SDL_Window *window)
++{
++#if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
++    @autoreleasepool {
++        SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
++        if (data == nil || data.uiwindow.screen != [UIScreen mainScreen]) {
++            return;
++        }
++
++        NSUInteger mask = UIKit_GetSupportedOrientations(window);
++        UIInterfaceOrientation current = [UIApplication sharedApplication].statusBarOrientation;
++        if (mask & (1 << current)) {
++            return;
++        }
++
++        UIInterfaceOrientation target;
++        if (mask & UIInterfaceOrientationMaskLandscapeRight) {
++            target = UIInterfaceOrientationLandscapeRight;
++        } else if (mask & UIInterfaceOrientationMaskLandscapeLeft) {
++            target = UIInterfaceOrientationLandscapeLeft;
++        } else if (mask & UIInterfaceOrientationMaskPortrait) {
++            target = UIInterfaceOrientationPortrait;
++        } else {
++            target = UIInterfaceOrientationPortraitUpsideDown;
++        }
++
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000
++        if (@available(iOS 16.0, *)) {
++            [data.viewcontroller setNeedsUpdateOfSupportedInterfaceOrientations];
++            UIWindowScene *scene = data.uiwindow.windowScene;
++            if (scene) {
++                UIWindowSceneGeometryPreferencesIOS *prefs =
++                    [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:(UIInterfaceOrientationMask)mask];
++                [scene requestGeometryUpdateWithPreferences:prefs errorHandler:nil];
++            }
++            return;
++        }
++#endif
++        [[UIDevice currentDevice] setValue:[NSNumber numberWithInteger:target] forKey:@"orientation"];
++        [UIViewController attemptRotationToDeviceOrientation];
++    }
++#endif
++}
++
+ void UIKit_ShowWindow(SDL_VideoDevice *_this, SDL_Window *window)
+ {
+     @autoreleasepool {
+         SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+         [data.uiwindow makeKeyAndVisible];
++        UIKit_EnforceSupportedOrientation(window);
+ 
+         // Make this window the current mouse focus for touch input
+         SDL_VideoDisplay *display = SDL_GetVideoDisplayForWindow(window);

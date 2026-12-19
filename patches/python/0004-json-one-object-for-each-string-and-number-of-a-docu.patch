@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:21:08 +0400
+Subject: [PATCH] json: one object for each string and number of a document,
+ lists at their size
+
+A big document -- a game's whole script in JSON -- is mostly small
+arrays of short strings and numbers. The decoder kept a new string and
+a new number object for every one, and every list with the room it grew
+by appending. Values are now memoized as keys already were (numbers by
+their text, as bytes, which no string key equals), and a list is
+returned at its size. Umineko's 26.7 MB script.json: 158 MB of objects
+to 111 MB on a 64-bit build. Strings and numbers can't change, and the
+lists are new ones, so nothing a program can do tells the difference
+but `is`. test_json passes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ Modules/_json.c | 45 ++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/Modules/_json.c b/Modules/_json.c
+index c90de05..c0a85a1 100644
+--- a/Modules/_json.c
++++ b/Modules/_json.c
+@@ -853,6 +853,13 @@ _parse_array_unicode(PyScannerObject *s, PyObject *pystr, Py_ssize_t idx, Py_ssi
+         goto bail;
+     }
+     *next_idx_ptr = idx + 1;
++
++    /* The list grew by appending, with room to spare; a document of many
++       small arrays keeps that room in every one. It is returned at its
++       size: a copy, the length of the original. */
++    if (PyList_GET_SIZE(rval) > 0 && ((PyListObject *)rval)->allocated > PyList_GET_SIZE(rval)) {
++        Py_SETREF(rval, PyList_GetSlice(rval, 0, PyList_GET_SIZE(rval)));
++    }
+     return rval;
+ bail:
+     Py_XDECREF(val);
+@@ -993,10 +1000,30 @@ _match_number_unicode(PyScannerObject *s, PyObject *pystr, Py_ssize_t start, Py_
+         for (i = 0; i < n; i++) {
+             buf[i] = (char) PyUnicode_READ(kind, str, i + start);
+         }
++
++        /* A number met before in this document is the same object, as a
++           key is: numbers can't change, and a big document repeats them.
++           The memo is keyed by the number's text, as bytes, which no
++           string key equals. */
++        rval = PyDict_GetItemWithError(s->memo, numstr);
++        if (rval != NULL) {
++            Py_DECREF(numstr);
++            *next_idx_ptr = idx;
++            return Py_NewRef(rval);
++        }
++        if (PyErr_Occurred()) {
++            Py_DECREF(numstr);
++            return NULL;
++        }
++
+         if (is_float)
+             rval = PyFloat_FromString(numstr);
+         else
+             rval = PyLong_FromString(buf, NULL, 10);
++
++        if (rval != NULL && PyDict_SetItem(s->memo, numstr, rval) < 0) {
++            Py_CLEAR(rval);
++        }
+     }
+     Py_DECREF(numstr);
+     *next_idx_ptr = idx;
+@@ -1035,9 +1062,21 @@ scan_once_unicode(PyScannerObject *s, PyObject *pystr, Py_ssize_t idx, Py_ssize_
+     }
+ 
+     switch (PyUnicode_READ(kind, str, idx)) {
+-        case '"':
+-            /* string */
+-            return scanstring_unicode(pystr, idx + 1, s->strict, next_idx_ptr);
++        case '"': {
++            /* string: one object for each text in the document, values as
++               keys already are */
++            PyObject *value = scanstring_unicode(pystr, idx + 1, s->strict, next_idx_ptr);
++            PyObject *memoed;
++            if (value == NULL)
++                return NULL;
++            memoed = PyDict_SetDefault(s->memo, value, value);
++            if (memoed == NULL) {
++                Py_DECREF(value);
++                return NULL;
++            }
++            Py_SETREF(value, Py_NewRef(memoed));
++            return value;
++        }
+         case '{':
+             /* object */
+             if (_Py_EnterRecursiveCall(" while decoding a JSON object "

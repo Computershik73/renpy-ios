@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 02:13:58 +0400
+Subject: [PATCH] rapidjson: no thread-local storage before iOS 9
+
+The value a missing member returns lived in a thread_local (or __thread)
+buffer, which clang cannot make for iOS before 9. There it is a shared
+static one, rapidjson's own choice for a compiler it does not know.
+---
+ contrib/rapidjson/include/rapidjson/document.h | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/contrib/rapidjson/include/rapidjson/document.h b/contrib/rapidjson/include/rapidjson/document.h
+index f183749..a7ecdb4 100644
+--- a/contrib/rapidjson/include/rapidjson/document.h
++++ b/contrib/rapidjson/include/rapidjson/document.h
+@@ -1230,7 +1230,13 @@ public:
+         else {
+             RAPIDJSON_ASSERT(false);    // see above note
+ 
+-#if RAPIDJSON_HAS_CXX11
++#if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && \
++    __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 90000
++            // iOS before 9 has no thread-local storage: a shared buffer, as
++            // for a compiler rapidjson does not know.
++            static GenericValue buffer;
++            return buffer;
++#elif RAPIDJSON_HAS_CXX11
+             // Use thread-local storage to prevent races between threads.
+             // Use static buffer and placement-new to prevent destruction, with
+             // alignas() to ensure proper alignment.

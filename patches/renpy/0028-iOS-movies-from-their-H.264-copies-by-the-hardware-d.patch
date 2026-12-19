@@ -1,0 +1,435 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:57:34 +0400
+Subject: [PATCH] iOS: movies from their H.264 copies by the hardware decoder,
+ and no frame left out
+
+An iPad 2 decodes a 720p VP9 movie at 15 to 30 frames a second, and
+Umineko's opening stuttered. renpy-ios makes H.264 copies of a game's
+movies on the device (its hardware encoder) and decodes them with its
+hardware decoder (the shell's renpy_ios_video_*, AVAssetReader):
+- ffmedia.c: a movie played by a name the shell has a copy of takes its
+  frames from that copy, as YUV entries like the GPU path's own; the VP9
+  decoder is freed and the video's packets are dropped; the sound comes
+  from the movie as before. RPS_play/RPS_queue pass the name
+  (media_set_name, "<...>" markup off its front).
+- A movie played without frame drops gets none: the YUV bit no longer
+  turns them on, and less effort on a slow device only drops the loop
+  filter, never frames (W10M keeps its second level).
+- A channel a game registers itself gets YUV frames by default (GPU
+  conversion); a reader that wants a surface gets them converted.
+- 00ios: config.allow_screensaver is False (the screen stays on, as
+  Ren'Py's wakelock keeps it on Android), and set_video_cache names the
+  game's copies, Documents/RenPy/videos/<game>.
+- SDL_Log's video stats every two seconds of decoding.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/audio/audio.py   |  10 ++-
+ renpy/common/00ios.rpy |  10 +++
+ src/ffmedia.c          | 195 ++++++++++++++++++++++++++++++++++++++++-
+ src/renpysound_core.c  |  16 +++-
+ 4 files changed, 224 insertions(+), 7 deletions(-)
+
+diff --git a/renpy/audio/audio.py b/renpy/audio/audio.py
+index 79b54d52e..34705d855 100644
+--- a/renpy/audio/audio.py
++++ b/renpy/audio/audio.py
+@@ -353,7 +353,13 @@ class Channel(object):
+             else:
+                 self.movie = renpy.audio.renpysound.NODROP_VIDEO
+ 
+-            self.yuv_acceptable: bool = yuv_acceptable
++            # A channel a game registers itself (yuv_acceptable None) gets YUV
++            # frames too, drawn by the GPU: a reader that wants a surface --
++            # a movie with a mask -- gets the frame converted, as before.
++            # Converting every frame to RGBA on the CPU and loading four
++            # bytes a pixel was what made a 720p VP9 opening crawl on an
++            # iPad 2.
++            self.yuv_acceptable: bool = True if yuv_acceptable is None else yuv_acceptable
+             "Is it acceptable if the video produces YUV frames?"
+ 
+             if renpysound.is_webaudio:
+@@ -966,7 +972,7 @@ def register_channel(
+     framedrop=True,
+     force=False,
+     synchro_start=None,
+-    yuv_acceptable=False
++    yuv_acceptable=None
+ ):
+     """
+     :doc: audio
+diff --git a/renpy/common/00ios.rpy b/renpy/common/00ios.rpy
+index c1c4093d8..2c41f4412 100644
+--- a/renpy/common/00ios.rpy
++++ b/renpy/common/00ios.rpy
+@@ -107,6 +107,16 @@ init -1099 python:
+         # least the game's and the screen's size anyway (a texture's border
+         # more), so that is all it is here; a bigger picture is loaded in
+         # tiles.
++        # The screen stays on while a game is on it, as Ren'Py's wakelock
++        # keeps it on Android: a story is read, and a movie watched, without
++        # a touch. (SDL lets the screen lock unless told not to.)
++        config.allow_screensaver = False
++
++        # The H.264 copies of this game's movies, which the launcher makes
++        # (videos.rpy) and the device's hardware decodes.
++        import os as _ios_os
++        _renpy_ios.set_video_cache(_ios_os.path.join(_ios_os.environ["RENPY_IOS_DATA"], "videos", _ios_os.path.basename(_ios_os.path.normpath(config.basedir))))
++
+         # (config.fbo_size is its old name; 00compat takes the larger.)
+         if config.max_texture_size == (4096, 4096) and config.fbo_size == (4096, 4096):
+             config.max_texture_size = config.fbo_size = (1024, 1024)
+diff --git a/src/ffmedia.c b/src/ffmedia.c
+index 979f4f97f..e0c09c322 100644
+--- a/src/ffmedia.c
++++ b/src/ffmedia.c
+@@ -151,6 +151,26 @@ typedef struct FrameQueue {
+ } FrameQueue;
+ 
+ 
++#if defined(__RENPY_IOS__)
++/*
++ * renpy-ios: a movie the launcher has made an H.264 copy of is decoded by the
++ * device's own decoder, in the shell (renpy_ios_video_*, AVAssetReader): VP9
++ * at 720p is more than an iPad 2's CPU decodes 30 times a second, and its
++ * hardware decodes H.264 at no cost to it. The sound still comes from the
++ * movie itself, through ffmpeg.
++ *
++ * renpy_ios_video_open returns NULL when there is no copy of `name`.
++ * renpy_ios_video_read gives the next frame, from `start` on: its time, its
++ * size, and its Y plane and interleaved UV plane, av_malloc'd, with pitches
++ * of width and ((width + 1) / 2) * 2. It returns 1, 0 at the end, -1 on an
++ * error.
++ */
++typedef struct RenpyIosVideo RenpyIosVideo;
++RenpyIosVideo *renpy_ios_video_open(const char *name, double start);
++int renpy_ios_video_read(RenpyIosVideo *video, double *pts, int *width, int *height, uint8_t **y, uint8_t **uv);
++void renpy_ios_video_close(RenpyIosVideo *video);
++#endif
++
+ typedef struct SurfaceQueueEntry {
+ 	struct SurfaceQueueEntry *next;
+ 
+@@ -311,6 +331,17 @@ typedef struct MediaState {
+ 	/* Video frames decoded a little too late, since the decoder last had
+ 	 * its work cut (see w10m_video_late). */
+ 	int w10m_late;
++
++	/* iOS: the name the movie was played by, and its H.264 copy's decoder. */
++	char *ios_name;
++	RenpyIosVideo *ios_hw;
++	int ios_hw_full_range;
++	int ios_hw_bt709;
++
++	/* iOS: how decoding goes, logged every two seconds (ios_video_stats). */
++	int ios_frames;
++	double ios_decode_time;
++	double ios_stats_start;
+ #endif
+ 
+ 	/* The time the pause happened, or 0 if we're not paused. */
+@@ -484,6 +515,17 @@ static void deallocate(MediaState *ms) {
+ 		rwops_close(ms->rwops);
+ 	}
+ 
++#if defined(__RENPY_IOS__)
++	if (ms->ios_hw) {
++		renpy_ios_video_close(ms->ios_hw);
++		ms->ios_hw = NULL;
++	}
++	if (ms->ios_name) {
++		av_free(ms->ios_name);
++		ms->ios_name = NULL;
++	}
++#endif
++
+ 	if (ms->filename) {
+ 		av_free(ms->filename);
+ 	}
+@@ -637,7 +679,11 @@ static AVPacket *read_packet(MediaState *ms, PacketQueue *pq) {
+ 			return NULL;
+ 		}
+ 
+-		if (pkt->stream_index == ms->video_stream && ! ms->video_finished) {
++		if (pkt->stream_index == ms->video_stream && ! ms->video_finished
++#if defined(__RENPY_IOS__)
++			&& ! ms->ios_hw
++#endif
++			) {
+ 			enqueue_packet(&ms->video_packet_queue, pkt);
+ 		} else if (pkt->stream_index == ms->audio_stream && ! ms->audio_finished) {
+ 			enqueue_packet(&ms->audio_packet_queue, pkt);
+@@ -713,7 +759,9 @@ static void w10m_apply_effort(AVCodecContext *ctx) {
+ 	}
+ 
+ 	ctx->skip_loop_filter = w10m_video_effort >= 1 ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
++#if defined(__RENPY_W10M__)
+ 	ctx->skip_frame = w10m_video_effort >= 2 ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
++#endif
+ }
+ 
+ /*
+@@ -723,7 +771,14 @@ static void w10m_apply_effort(AVCodecContext *ctx) {
+  * The decoder threads take the new settings with the next packet.
+  */
+ static void w10m_video_late(MediaState *ms, double late) {
+-	if (late <= 0.0 || late >= 1.0 || w10m_video_effort >= 2) {
++#if defined(__RENPY_IOS__)
++	/* iOS: a frame is never left out -- the loop filter is all that goes. */
++	int most = 1;
++#else
++	int most = 2;
++#endif
++
++	if (late <= 0.0 || late >= 1.0 || w10m_video_effort >= most) {
+ 		return;
+ 	}
+ 
+@@ -1021,9 +1076,41 @@ static enum AVPixelFormat get_pixel_format(SDL_Surface *surf) {
+ }
+ 
+ 
++#if defined(__RENPY_IOS__)
++/* For the log: frames decoded, the time spent on them, the threads and the
++ * level of effort, every two seconds of decoding. */
++static void ios_video_stats(MediaState *ms, double spent) {
++	double now = (double) SDL_GetTicksNS() / 1e9;
++
++	ms->ios_frames += 1;
++	ms->ios_decode_time += spent;
++
++	if (ms->ios_stats_start == 0.0) {
++		ms->ios_stats_start = now;
++		return;
++	}
++
++	if (now - ms->ios_stats_start < 2.0) {
++		return;
++	}
++
++	SDL_Log("video: %d frames in %.1f s, %.1f ms of decoding each; %dx%d, %d threads, effort %d",
++		ms->ios_frames, now - ms->ios_stats_start, 1000.0 * ms->ios_decode_time / ms->ios_frames,
++		ms->video_context->width, ms->video_context->height, ms->video_context->thread_count, w10m_video_effort);
++
++	ms->ios_frames = 0;
++	ms->ios_decode_time = 0.0;
++	ms->ios_stats_start = now;
++}
++#endif
++
+ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ 	int ret;
+ 
++#if defined(__RENPY_IOS__)
++	double ios_started = (double) SDL_GetTicksNS() / 1e9;
++#endif
++
+ 	while (1) {
+ 
+ 		AVPacket *pkt = read_packet(ms, &ms->video_packet_queue);
+@@ -1056,6 +1143,10 @@ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ 
+ 	double pts = ms->video_decode_frame->best_effort_timestamp * av_q2d(ms->ctx->streams[ms->video_stream]->time_base);
+ 
++#if defined(__RENPY_IOS__)
++	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - ios_started);
++#endif
++
+ 	if (pts < ms->skip) {
+ 		return NULL;
+ 	}
+@@ -1223,8 +1314,74 @@ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ }
+ 
+ 
++#if defined(__RENPY_IOS__)
++/* The next frame of a movie's H.264 copy, from the hardware decoder. */
++static SurfaceQueueEntry *ios_hw_video_frame(MediaState *ms) {
++	double pts = 0.0;
++	int width = 0, height = 0;
++	uint8_t *y = NULL, *uv = NULL;
++	double started = (double) SDL_GetTicksNS() / 1e9;
++
++	int r = renpy_ios_video_read(ms->ios_hw, &pts, &width, &height, &y, &uv);
++	if (r <= 0) {
++		ms->video_finished = 1;
++		return NULL;
++	}
++
++	SurfaceQueueEntry *rv = av_mallocz(sizeof(SurfaceQueueEntry));
++	if (!rv) {
++		av_free(y);
++		av_free(uv);
++		ms->video_finished = 1;
++		return NULL;
++	}
++
++	rv->yuv = 1;
++	rv->yuv_width = width;
++	rv->yuv_height = height;
++	rv->yuv_y_pitch = width;
++	rv->yuv_uv_pitch = ((width + 1) / 2) * 2;
++	rv->yuv_y = y;
++	rv->yuv_uv = uv;
++	rv->yuv_full_range = ms->ios_hw_full_range;
++	rv->yuv_bt709 = ms->ios_hw_bt709;
++	rv->pts = pts;
++
++	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - started);
++	return rv;
++}
++
++/* After the streams are found: a movie with an H.264 copy is decoded from
++ * that, and the VP9 decoder and the video's packets are let go. */
++static void ios_hw_setup(MediaState *ms, AVFormatContext *ctx) {
++	if (ms->video_stream == -1 || !ms->ios_name) {
++		return;
++	}
++
++	ms->ios_hw = renpy_ios_video_open(ms->ios_name, ms->skip);
++	if (!ms->ios_hw) {
++		return;
++	}
++
++	AVCodecParameters *par = ctx->streams[ms->video_stream]->codecpar;
++	ms->ios_hw_full_range = par->color_range == AVCOL_RANGE_JPEG;
++	ms->ios_hw_bt709 = par->color_space == AVCOL_SPC_BT709;
++
++	ctx->streams[ms->video_stream]->discard = AVDISCARD_ALL;
++	if (ms->video_context) {
++		avcodec_free_context(&ms->video_context);
++	}
++
++	SDL_Log("video: %s from its H.264 copy, by the hardware decoder", ms->ios_name);
++}
++#endif
++
+ static void decode_video(MediaState *ms) {
++#if defined(__RENPY_IOS__)
++	if (!ms->video_context && !ms->ios_hw) {
++#else
+ 	if (!ms->video_context) {
++#endif
+ 		ms->video_finished = 1;
+ 		return;
+ 	}
+@@ -1244,7 +1401,11 @@ static void decode_video(MediaState *ms) {
+ 
+ 		SDL_UnlockMutex(ms->lock);
+ 
++#if defined(__RENPY_IOS__)
++		SurfaceQueueEntry *sqe = ms->ios_hw ? ios_hw_video_frame(ms) : decode_video_frame(ms);
++#else
+ 		SurfaceQueueEntry *sqe = decode_video_frame(ms);
++#endif
+ 
+ 		SDL_LockMutex(ms->lock);
+ 
+@@ -1616,6 +1777,10 @@ static int decode_thread(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
++#if defined(__RENPY_IOS__)
++	ios_hw_setup(ms, ctx);
++#endif
++
+ #if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 	w10m_apply_effort(ms->video_context);
+ #endif
+@@ -1834,6 +1999,10 @@ static int decode_sync_start(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
++#if defined(__RENPY_IOS__)
++	ios_hw_setup(ms, ctx);
++#endif
++
+ #if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 	w10m_apply_effort(ms->video_context);
+ #endif
+@@ -2101,6 +2270,22 @@ void media_start_end(MediaState *ms, double start, double end) {
+ /**
+  * Marks the channel as having video, and determines if yuv video is acceptable.
+  */
++#if defined(__RENPY_IOS__)
++/* The name the movie is played by: "<...>" markup off its front. */
++void media_set_name(MediaState *ms, const char *name) {
++	if (!name) {
++		return;
++	}
++	if (name[0] == '<') {
++		const char *end = strchr(name, '>');
++		if (end) {
++			name = end + 1;
++		}
++	}
++	ms->ios_name = av_strdup(name);
++}
++#endif
++
+ void media_want_video(MediaState *ms, int video) {
+ 	// video & 3 = 0 - no video
+ 	// video & 3 = 1 - video with frame dros allowed.
+@@ -2110,7 +2295,13 @@ void media_want_video(MediaState *ms, int video) {
+ 
+ 
+ 	ms->want_video = 1;
++#if defined(__RENPY_IOS__)
++	/* The YUV bit isn't the drop bit: a movie played without frame drops
++	 * gets none. */
++	ms->frame_drops = ((video & 3) != 2);
++#else
+ 	ms->frame_drops = (video != 2);
++#endif
+ 	ms->yuv_acceptable = (video & 4) == 4;
+ }
+ 
+diff --git a/src/renpysound_core.c b/src/renpysound_core.c
+index 3cdd5485e..2f409af66 100644
+--- a/src/renpysound_core.c
++++ b/src/renpysound_core.c
+@@ -749,7 +749,11 @@ static int check_channel(int c) {
+  * Loads the provided stream. Returns the stream on success, NULL on
+  * failure.
+  */
+-struct MediaState *load_stream(SDL_IOStream *rw, const char *ext, double start, double end, int video) {
++#if defined(__RENPY_IOS__)
++void media_set_name(MediaState *ms, const char *name);
++#endif
++
++struct MediaState *load_stream(SDL_IOStream *rw, const char *ext, const char *name, double start, double end, int video) {
+     struct MediaState *rv;
+     rv = media_open(rw, ext);
+     if (rv == NULL)
+@@ -758,6 +762,12 @@ struct MediaState *load_stream(SDL_IOStream *rw, const char *ext, double start,
+     }
+     media_start_end(rv, start, end);
+ 
++#if defined(__RENPY_IOS__)
++    if (video & 3) {
++        media_set_name(rv, name);
++    }
++#endif
++
+     if (video & 3) {
+         media_want_video(rv, video);
+     }
+@@ -784,7 +794,7 @@ void RPS_play(int channel, SDL_IOStream *rw, const char *ext, const char *name,
+ 
+     /* Allocate playing sample. */
+ 
+-    c->playing = load_stream(rw, ext, start, end, c->video);
++    c->playing = load_stream(rw, ext, name, start, end, c->video);
+ 
+     if (! c->playing) {
+         UNLOCK_AUDIO();
+@@ -830,7 +840,7 @@ void RPS_queue(int channel, SDL_IOStream *rw, const char *ext, const char *name,
+         return;
+     }
+ 
+-    MediaState *ms = load_stream(rw, ext, start, end, c->video);
++    MediaState *ms = load_stream(rw, ext, name, start, end, c->video);
+ 
+     LOCK_AUDIO();
+ 

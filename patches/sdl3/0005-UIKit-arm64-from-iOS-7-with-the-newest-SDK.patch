@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 01:44:31 +0400
+Subject: [PATCH] UIKit: arm64 from iOS 7 with the newest SDK
+
+Built for arm64 with the iOS 16.5 SDK and a 7.0 deployment target, all of
+SDL's newer code is in, and needs its runtime checks: presses are iOS 9's
+and their key iOS 13.4's; the text content types SDL sets are all there
+from iOS 12.
+---
+ src/video/uikit/SDL_uikitview.m           | 17 ++++++++++-------
+ src/video/uikit/SDL_uikitviewcontroller.m |  7 ++++---
+ 2 files changed, 14 insertions(+), 10 deletions(-)
+
+diff --git a/src/video/uikit/SDL_uikitview.m b/src/video/uikit/SDL_uikitview.m
+index 89d577c..175e38e 100644
+--- a/src/video/uikit/SDL_uikitview.m
++++ b/src/video/uikit/SDL_uikitview.m
+@@ -540,10 +540,13 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ #endif
+ 
+ #ifdef SDL_UIKIT_PRESSES
+-- (SDL_Scancode)scancodeFromPress:(UIPress *)press
++- (SDL_Scancode)scancodeFromPress:(UIPress *)press API_AVAILABLE(ios(9.0))
+ {
+-    if (press.key != nil) {
+-        return (SDL_Scancode)press.key.keyCode;
++    // UIPress's key is iOS 13.4's: iOS 9 to 13.3 send presses without it.
++    if (@available(iOS 13.4, tvOS 13.4, *)) {
++        if (press.key != nil) {
++            return (SDL_Scancode)press.key.keyCode;
++        }
+     }
+ 
+     // Presses from Apple TV remote or game controller
+@@ -584,7 +587,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     return SDL_SCANCODE_UNKNOWN;
+ }
+ 
+-- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
++- (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event API_AVAILABLE(ios(9.0))
+ {
+     if (!SDL_HasKeyboard()) {
+         for (UIPress *press in presses) {
+@@ -597,7 +600,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     }
+ }
+ 
+-- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
++- (void)pressesEnded:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event API_AVAILABLE(ios(9.0))
+ {
+     if (!SDL_HasKeyboard()) {
+         for (UIPress *press in presses) {
+@@ -610,7 +613,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     }
+ }
+ 
+-- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
++- (void)pressesCancelled:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event API_AVAILABLE(ios(9.0))
+ {
+     if (!SDL_HasKeyboard()) {
+         for (UIPress *press in presses) {
+@@ -623,7 +626,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     }
+ }
+ 
+-- (void)pressesChanged:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event
++- (void)pressesChanged:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event API_AVAILABLE(ios(9.0))
+ {
+     // This is only called when the force of a press changes.
+     if (SDL_TextInputActive(sdlwindow)) {
+diff --git a/src/video/uikit/SDL_uikitviewcontroller.m b/src/video/uikit/SDL_uikitviewcontroller.m
+index 64c5bc4..afc3d7c 100644
+--- a/src/video/uikit/SDL_uikitviewcontroller.m
++++ b/src/video/uikit/SDL_uikitviewcontroller.m
+@@ -409,11 +409,12 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+                     object:nil];
+ }
+ 
+-/* UITextField's textContentType came with iOS 10, its values with the SDKs
+-   up to iOS 12. Built with an older SDK, SDL sets no content type. */
++/* UITextField's textContentType came with iOS 10, the values SDL sets with
++   iOS 10 to 12: from 12 on, all of them are there. Built with an older SDK,
++   SDL sets no content type. */
+ #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 120000
+ #define SDL_UIKIT_SET_TEXT_CONTENT_TYPE(t)          \
+-    if (@available(iOS 10.0, tvOS 10.0, *)) {       \
++    if (@available(iOS 12.0, tvOS 12.0, *)) {       \
+         textField.textContentType = t;              \
+     }
+ #else

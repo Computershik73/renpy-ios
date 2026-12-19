@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 19:28:28 +0400
+Subject: [PATCH] iOS before 9: the thread state in a pthread key
+
+clang has no thread-local storage for iOS before 9 (armv7 from iOS 5,
+arm64 from iOS 7), and iOS has none to give before it, so
+_Py_thread_local cannot be defined there. Python 3.12 has no fallback
+(current_fast_get stops at an #error); this one keeps the current thread
+state in a pthread key, made by a constructor before main().
+_PyThreadState_GET() then calls _PyThreadState_GetCurrent(), as extension
+modules already do.
+---
+ Include/pyport.h |  8 +++++++-
+ Python/pystate.c | 24 ++++++++++++++++++------
+ 2 files changed, 25 insertions(+), 7 deletions(-)
+
+diff --git a/Include/pyport.h b/Include/pyport.h
+index e2bac3b..d7ccec9 100644
+--- a/Include/pyport.h
++++ b/Include/pyport.h
+@@ -663,7 +663,13 @@ extern char * _getpty(int *, int, mode_t, int);
+ #      error "HAVE_THREAD_LOCAL is already defined"
+ #    endif
+ #    define HAVE_THREAD_LOCAL 1
+-#    ifdef thread_local
++#    if defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && \
++         __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ < 90000
++       // iOS before 9 (armv7 from 5, arm64 from 7): clang has no
++       // thread-local storage there, and the system has none to give.
++       // Python/pystate.c keeps the thread state in a pthread key instead.
++#      undef HAVE_THREAD_LOCAL
++#    elif defined(thread_local)
+ #      define _Py_thread_local thread_local
+ #    elif __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__)
+ #      define _Py_thread_local _Thread_local
+diff --git a/Python/pystate.c b/Python/pystate.c
+index 6aed9ac..9e700db 100644
+--- a/Python/pystate.c
++++ b/Python/pystate.c
+@@ -63,6 +63,21 @@ extern "C" {
+ 
+ #ifdef HAVE_THREAD_LOCAL
+ _Py_thread_local PyThreadState *_Py_tss_tstate = NULL;
++#else
++/* No thread-local variables (iOS before 9, see pyport.h): a pthread key,
++   made before main() so that reading it needs no pthread_once. */
++#include <pthread.h>
++
++static pthread_key_t _Py_tss_tstate_key;
++
++__attribute__((constructor))
++static void
++_Py_tss_tstate_key_create(void)
++{
++    if (pthread_key_create(&_Py_tss_tstate_key, NULL) != 0) {
++        Py_FatalError("no pthread key for the thread state");
++    }
++}
+ #endif
+ 
+ static inline PyThreadState *
+@@ -71,8 +86,7 @@ current_fast_get(_PyRuntimeState *Py_UNUSED(runtime))
+ #ifdef HAVE_THREAD_LOCAL
+     return _Py_tss_tstate;
+ #else
+-    // XXX Fall back to the PyThread_tss_*() API.
+-#  error "no supported thread-local variable storage classifier"
++    return (PyThreadState *)pthread_getspecific(_Py_tss_tstate_key);
+ #endif
+ }
+ 
+@@ -83,8 +97,7 @@ current_fast_set(_PyRuntimeState *Py_UNUSED(runtime), PyThreadState *tstate)
+ #ifdef HAVE_THREAD_LOCAL
+     _Py_tss_tstate = tstate;
+ #else
+-    // XXX Fall back to the PyThread_tss_*() API.
+-#  error "no supported thread-local variable storage classifier"
++    pthread_setspecific(_Py_tss_tstate_key, tstate);
+ #endif
+ }
+ 
+@@ -94,8 +107,7 @@ current_fast_clear(_PyRuntimeState *Py_UNUSED(runtime))
+ #ifdef HAVE_THREAD_LOCAL
+     _Py_tss_tstate = NULL;
+ #else
+-    // XXX Fall back to the PyThread_tss_*() API.
+-#  error "no supported thread-local variable storage classifier"
++    pthread_setspecific(_Py_tss_tstate_key, NULL);
+ #endif
+ }
+ 

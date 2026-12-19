@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 20:09:06 +0400
+Subject: [PATCH] iOS (renpy-ios): URLs through the shell; background time ends
+ once saved
+
+open_url hands the URL to the shell (SDL_OpenURL), as Python's webbrowser
+knows no browser on iOS. The shell asks iOS for background time when the
+app is leaving the screen; check_suspend tells it once the game is saved,
+so the app is suspended then rather than when the time runs out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/core.py            | 7 +++++++
+ renpy/exports/platformexports.py | 7 +++++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 953ab1962..11dca807b 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -2225,6 +2225,13 @@ class Interface:
+ 
+             _renpy_w10m.finish_suspend()
+ 
++        if renpy.ios_shell:
++            # renpy-ios asked for background time to save in; it is no longer
++            # needed.
++            import _renpy_ios  # type: ignore
++
++            _renpy_ios.finish_suspend()
++
+         print("Entered background. --------------------------------------------")
+ 
+         while True:
+diff --git a/renpy/exports/platformexports.py b/renpy/exports/platformexports.py
+index 99155e794..24c96bd26 100644
+--- a/renpy/exports/platformexports.py
++++ b/renpy/exports/platformexports.py
+@@ -316,6 +316,13 @@ def open_url(url):
+         _renpy_w10m.open_url(url)
+         return
+ 
++    if renpy.ios_shell:
++        # renpy-ios: Safari, or the app that handles the URL's scheme.
++        import _renpy_ios  # type: ignore
++
++        _renpy_ios.open_url(url)
++        return
++
+     try:
+         import webbrowser
+ 

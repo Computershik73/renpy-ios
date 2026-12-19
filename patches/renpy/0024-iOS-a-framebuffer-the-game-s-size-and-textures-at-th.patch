@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:07:26 +0400
+Subject: [PATCH] iOS: a framebuffer the game's size, and textures at the
+ screen's
+
+Ren'Py draws into textures through a framebuffer as big as
+config.max_texture_size, 4096x4096, with a depth buffer as big: 142 MB
+of video memory on an iPad 2 (IOKit memory, counted against the app)
+before a picture is shown. iOS sets max_texture_size and fbo_size to
+1024x1024, so the framebuffer is the game's or the screen's size (a
+border more): 22 MB in the launcher. And config.gl_texture_scale is
+"auto": Umineko's 1920x1080 pictures are kept at 0.53 of their size on
+the 1024x768 screen.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00ios.rpy | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/renpy/common/00ios.rpy b/renpy/common/00ios.rpy
+index a658b461a..c1c4093d8 100644
+--- a/renpy/common/00ios.rpy
++++ b/renpy/common/00ios.rpy
+@@ -92,3 +92,21 @@ init -1099 python:
+         _ios_memory = _renpy_ios.physical_memory() >> 20
+         if _ios_memory:
+             config.image_cache_size_mb = max(24, min(config.image_cache_size_mb, _ios_memory // 8))
++
++        # Video memory is the same memory, and a game made for 1920x1080
++        # fills it with pictures twice the size an iPad 2's screen shows
++        # (Umineko's main menu took 100 MB of it, and iOS ended the app).
++        # Pictures are kept as textures at the size the screen shows them.
++        if config.gl_texture_scale is None:
++            config.gl_texture_scale = "auto"
++
++        # Ren'Py draws into textures through a framebuffer as big as the
++        # largest texture, 4096x4096 by default, with a depth buffer as big:
++        # 128 MB of video memory on an iPad 2 before a picture is shown, half
++        # of what iOS lets an app have there. The framebuffer is made at
++        # least the game's and the screen's size anyway (a texture's border
++        # more), so that is all it is here; a bigger picture is loaded in
++        # tiles.
++        # (config.fbo_size is its old name; 00compat takes the larger.)
++        if config.max_texture_size == (4096, 4096) and config.fbo_size == (4096, 4096):
++            config.max_texture_size = config.fbo_size = (1024, 1024)

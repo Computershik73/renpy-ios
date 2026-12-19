@@ -1,0 +1,428 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 19:59:47 +0400
+Subject: [PATCH] iOS 5 and later (renpy-ios): the shell instead of pyobjus;
+ OpenGL ES 2
+
+renpy-ios starts Ren'Py from a shell of its own on 32-bit iOS devices,
+where there is no pyobjus: renpy.ios_shell is true when the shell has set
+RENPY_IOS_DATA, the app's data directory. What renios asks of iOS through
+pyobjus comes from the shell then:
+
+- saves in RENPY_IOS_DATA/saves/<game>, the log there, the alternate base
+  in RENPY_IOS_DATA/base, a writable renpy/common in RENPY_IOS_COMMON;
+- the device's idiom (phone or tablet variants) in RENPY_IOS_IDIOM, its
+  language in RENPY_IOS_LANGUAGE;
+- no store and no age check.
+
+Like Windows 10 Mobile, one app runs every game: the launcher restarts
+Ren'Py with a game (RENPY_IOS_SWITCH_GAME), and a game that quits returns
+to it (RENPY_IOS_LAUNCHER). The game's shape decides the orientation.
+
+renpy.gles2 marks the platforms whose GPUs stop at OpenGL ES 2 -- every
+32-bit iOS device, as OpenGL ES 3 came with the 64-bit A7 -- and takes
+over what was Windows 10 Mobile's alone: asking for an ES 2 context when
+ES 3 can't be had. The slow-device video code of ffmedia.c is built for
+iOS as well (__RENPY_IOS__).
+
+00ios.rpy: a swipe up is the game menu, a swipe down closes a menu or,
+at the main menu, goes back to the launcher; buttons reach further for a
+finger, wheel-scrolled lists scroll with it, and the image cache is an
+eighth of the device's memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy.py                         | 14 +++++
+ renpy/__init__.py                | 12 ++++
+ renpy/bootstrap.py               | 15 +++--
+ renpy/common/00iap.rpy           |  6 +-
+ renpy/common/00ios.rpy           | 94 ++++++++++++++++++++++++++++++++
+ renpy/display/core.py            |  2 +-
+ renpy/exports/platformexports.py |  2 +-
+ renpy/gl2/gl2draw.pyx            | 13 ++++-
+ renpy/main.py                    | 10 +++-
+ renpy/translation/__init__.py    |  3 +
+ src/ffmedia.c                    | 13 +++--
+ 11 files changed, 164 insertions(+), 20 deletions(-)
+ create mode 100644 renpy/common/00ios.rpy
+
+diff --git a/renpy.py b/renpy.py
+index 24937f201..cdc1ae7a8 100644
+--- a/renpy.py
++++ b/renpy.py
+@@ -92,6 +92,10 @@ def path_to_common(renpy_base):
+     if "RENPY_W10M_COMMON" in os.environ:
+         path = os.environ["RENPY_W10M_COMMON"]
+ 
++    # iOS (renpy-ios): the same, in the app's data directory.
++    if "RENPY_IOS_COMMON" in os.environ:
++        path = os.environ["RENPY_IOS_COMMON"]
++
+     if os.path.isdir(path):
+         return path
+     return None
+@@ -143,6 +147,13 @@ def path_to_saves(gamedir, save_directory=None):  # type: (str, str|None) -> str
+         print("Saving to", rv)
+         return rv
+ 
++    if renpy.ios_shell:
++        # One app runs every game: each saves to a directory of its own.
++        name = save_directory or os.path.basename(os.path.abspath(renpy.config.basedir))
++        rv = os.path.join(os.environ["RENPY_IOS_DATA"], "saves", name)
++        print("Saving to", rv)
++        return rv
++
+     if renpy.ios:
+         from pyobjus import autoclass  # type: ignore
+         from pyobjus.objc_py_types import enum  # type: ignore
+@@ -241,6 +252,9 @@ def path_to_logdir(basedir):
+     if renpy.uwp:
+         return os.environ["RENPY_W10M_LOCAL"]
+ 
++    if renpy.ios_shell:
++        return os.environ["RENPY_IOS_DATA"]
++
+     return basedir
+ 
+ 
+diff --git a/renpy/__init__.py b/renpy/__init__.py
+index 3250f33d7..607148623 100644
+--- a/renpy/__init__.py
++++ b/renpy/__init__.py
+@@ -196,6 +196,18 @@ arch: str = os.environ.get("RENPY_PLATFORM", "unknown-unknown-unknown").rpartiti
+ # A flag that's true if we're on a smartphone or tablet-like platform.
+ mobile: bool = android or ios or emscripten or uwp
+ 
++# iOS 5 and later on 32-bit devices, through renpy-ios: a shell of its own
++# (not renios) starts Ren'Py and keeps its data in RENPY_IOS_DATA; what
++# renios asks of iOS through pyobjus, this shell puts in the environment or
++# in its _renpy_ios module. It runs every game from one launcher, as on
++# Windows 10 Mobile.
++ios_shell: bool = ios and "RENPY_IOS_DATA" in os.environ
++
++# Devices whose GPUs give OpenGL ES 2 and nothing later: Windows 10 Mobile
++# at Direct3D feature level 9_3, and every 32-bit iOS device (OpenGL ES 3
++# came with the A7, which is 64-bit).
++gles2: bool = uwp or ios_shell
++
+ # A flag that's set to true if the game directory is bundled inside a mac app.
+ macapp: bool = False
+ 
+diff --git a/renpy/bootstrap.py b/renpy/bootstrap.py
+index 37bac1ae5..9e3675d12 100644
+--- a/renpy/bootstrap.py
++++ b/renpy/bootstrap.py
+@@ -117,6 +117,9 @@ def get_alternate_base(basedir, always=False):
+     elif renpy.uwp:
+         altbase = os.path.join(os.environ["RENPY_W10M_LOCAL"], "base")
+ 
++    elif renpy.ios_shell:
++        altbase = os.path.join(os.environ["RENPY_IOS_DATA"], "base")
++
+     elif renpy.ios:
+         from pyobjus import autoclass  # type: ignore
+         from pyobjus.objc_py_types import enum  # type: ignore
+@@ -443,8 +446,10 @@ def bootstrap(renpy_base: str):
+             # Windows 10 Mobile: one app runs every game. Its launcher picks
+             # one and restarts Ren'Py in this same process to start it, as an
+             # utter restart does.
+-            if renpy.uwp and os.environ.get("RENPY_W10M_SWITCH_GAME"):
+-                original_basedir = os.environ.pop("RENPY_W10M_SWITCH_GAME")
++            # renpy-ios does the same, with its own variables.
++            switch = "RENPY_IOS_SWITCH_GAME" if renpy.ios_shell else "RENPY_W10M_SWITCH_GAME"
++            if (renpy.uwp or renpy.ios_shell) and os.environ.get(switch):
++                original_basedir = os.environ.pop(switch)
+ 
+                 # The next game gets a window and a GL context of its own, as
+                 # at a fresh start. Kept from the previous game, they left the
+@@ -494,9 +499,9 @@ def bootstrap(renpy_base: str):
+ 
+                 # Windows 10 Mobile: a game the launcher started goes back to
+                 # the launcher when it quits; the launcher quits the app.
+-                launcher = os.environ.get("RENPY_W10M_LAUNCHER")
+-                if renpy.uwp and launcher and os.path.normcase(basedir) != os.path.normcase(launcher):
+-                    os.environ["RENPY_W10M_SWITCH_GAME"] = launcher
++                launcher = os.environ.get("RENPY_IOS_LAUNCHER" if renpy.ios_shell else "RENPY_W10M_LAUNCHER")
++                if (renpy.uwp or renpy.ios_shell) and launcher and os.path.normcase(basedir) != os.path.normcase(launcher):
++                    os.environ["RENPY_IOS_SWITCH_GAME" if renpy.ios_shell else "RENPY_W10M_SWITCH_GAME"] = launcher
+                     renpy.reload_all()
+                     exit_status = None
+ 
+diff --git a/renpy/common/00iap.rpy b/renpy/common/00iap.rpy
+index 9ac8b0ca6..1aa746164 100644
+--- a/renpy/common/00iap.rpy
++++ b/renpy/common/00iap.rpy
+@@ -205,7 +205,9 @@ init -1500 python in iap:
+         def init(self):
+             restore(False)
+ 
+-    if renpy.renpy.ios:
++    # renpy-ios has no pyobjus and no store: a game installed from a
++    # package has nothing to buy.
++    if renpy.renpy.ios and not renpy.renpy.ios_shell:
+         import pyobjus
+         IAPHelper = pyobjus.autoclass("IAPHelper")
+         NSMutableArray = pyobjus.autoclass("NSMutableArray")
+@@ -644,7 +646,7 @@ init -1500 python in iap:
+                 backend = init_android()
+             except Exception:
+                 backend = NoneBackend()
+-        elif renpy.renpy.ios:
++        elif renpy.renpy.ios and not renpy.renpy.ios_shell:
+             backend = IOSBackend()
+         else:
+             backend = NoneBackend()
+diff --git a/renpy/common/00ios.rpy b/renpy/common/00ios.rpy
+new file mode 100644
+index 000000000..a658b461a
+--- /dev/null
++++ b/renpy/common/00ios.rpy
+@@ -0,0 +1,94 @@
++# Copyright 2004-2026 Tom Rothamel <pytom@bishoujo.us>
++#
++# Permission is hereby granted, free of charge, to any person
++# obtaining a copy of this software and associated documentation files
++# (the "Software"), to deal in the Software without restriction,
++# including without limitation the rights to use, copy, modify, merge,
++# publish, distribute, sublicense, and/or sell copies of the Software,
++# and to permit persons to whom the Software is furnished to do so,
++# subject to the following conditions:
++#
++# The above copyright notice and this permission notice shall be
++# included in all copies or substantial portions of the Software.
++#
++# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
++# EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
++# MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
++# NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
++# LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++# OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
++# WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
++
++# iOS 5 and later (renpy-ios): one app runs every game, on devices with
++# nothing but a touch screen and a home button. Gestures do what Windows 10
++# Mobile's back button does there:
++#
++#   a swipe up           in the game: the game menu, as escape on a PC
++#   a swipe down         in a menu: closes it, as escape does
++#                        at the main menu: leaves the game, for the app's
++#                        launcher (and the launcher for nothing: an iOS app
++#                        does not quit itself)
++#
++# A swipe is a stroke a fifth of the screen's width long
++# (config.gesture_stroke_size).
++
++init -1099 python:
++
++    if renpy.ios_shell:
++
++        def _ios_at_main_menu():
++            """
++            The main menu itself, not one of its pages: its screen, the app's
++            launcher, or a main menu that is no screen with no page open.
++            """
++
++            if not main_menu:
++                return False
++
++            return bool(renpy.get_screen("main_menu") or renpy.get_screen("ios_launcher") or not renpy.get_screen("menu"))
++
++        def _ios_dispatch_gesture(gesture):
++
++            if gesture == "n":
++                # Only in the game itself: in a menu it would close the menu
++                # whenever a list is scrolled up, and the main menu has none.
++                if main_menu or renpy.context()._menu:
++                    return None
++
++                renpy.queue_event("game_menu")
++                raise renpy.display.core.IgnoreEvent()
++
++            if gesture == "s":
++                if _ios_at_main_menu():
++                    if renpy.get_screen("ios_launcher"):
++                        return None
++                    renpy.quit()
++
++                if main_menu or renpy.context()._menu:
++                    renpy.queue_event("game_menu")
++                    raise renpy.display.core.IgnoreEvent()
++
++                return None
++
++            return renpy.display.gesture.dispatch_gesture(gesture)
++
++        config.dispatch_gesture = _ios_dispatch_gesture
++
++        # Games made for a PC have buttons sized for a mouse pointer, some a
++        # few millimetres across on a phone. A touch that misses every button
++        # takes the nearest one within 5% of the screen's height.
++        config.touch_reach = 0.05
++
++        # Lists that scroll with the mouse wheel there -- settings, saves,
++        # history -- scroll with a finger here.
++        config.touch_drags_viewports = True
++
++        # The image cache is 400 MB by default, a PC's size. These devices
++        # have 256 MB (iPhone 3GS, iPad 1) to 1 GB of memory, and iOS ends an
++        # app long before it has half. An eighth of the memory, then (32 MB
++        # on 256 MB, 64 MB on 512 MB); a game that sets the size still does.
++        import _renpy_ios
++
++        _ios_memory = _renpy_ios.physical_memory() >> 20
++        if _ios_memory:
++            config.image_cache_size_mb = max(24, min(config.image_cache_size_mb, _ios_memory // 8))
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 9883791d6..953ab1962 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1376,7 +1376,7 @@ class Interface:
+             if renpy.android or renpy.ios or renpy.emscripten or renpy.uwp:
+                 raise Exception(
+                     "Could not set video mode. Ren'Py requires OpenGL ES {}, which this device may not support.".format(
+-                        "2.0" if renpy.uwp else "3.0"
++                        "2.0" if renpy.gles2 else "3.0"
+                     )
+                 )
+ 
+diff --git a/renpy/exports/platformexports.py b/renpy/exports/platformexports.py
+index 850b8c2fc..99155e794 100644
+--- a/renpy/exports/platformexports.py
++++ b/renpy/exports/platformexports.py
+@@ -368,7 +368,7 @@ def get_user_age():
+         except Exception:
+             pass
+ 
+-    elif renpy.ios:
++    elif renpy.ios and not renpy.ios_shell:
+         try:
+             from pyobjus import autoclass
+             import time
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index 0456fa1ad..b38a3f9b3 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -384,7 +384,7 @@ cdef class GL2Draw:
+         """
+ 
+         if gles:
+-            if renpy.uwp:
++            if renpy.gles2:
+                 return [ (3, 0, pygame.GL_CONTEXT_PROFILE_ES), (2, 0, pygame.GL_CONTEXT_PROFILE_ES) ]
+ 
+             return [ (3, 0, pygame.GL_CONTEXT_PROFILE_ES) ]
+@@ -568,6 +568,15 @@ cdef class GL2Draw:
+             window_flags |= pygame.WINDOW_HIGH_PIXEL_DENSITY | pygame.RESIZABLE
+             pwidth = 0
+             pheight = 0
++
++            # renpy-ios runs every game in one app, whose Info.plist allows
++            # every orientation: the game's shape decides, as on Windows 10
++            # Mobile.
++            if renpy.ios_shell:
++                if vwidth >= vheight:
++                    pygame.display.hint("SDL_ORIENTATIONS", "LandscapeLeft LandscapeRight")
++                else:
++                    pygame.display.hint("SDL_ORIENTATIONS", "Portrait PortraitUpsideDown")
+             gles = True
+ 
+         else:
+@@ -634,7 +643,7 @@ cdef class GL2Draw:
+             if gles:
+                 renpy.display.log.write(
+                     "Could not create an OpenGL ES %d.0 context, which Ren'Py requires.",
+-                    2 if renpy.uwp else 3)
++                    2 if renpy.gles2 else 3)
+ 
+             return False
+ 
+diff --git a/renpy/main.py b/renpy/main.py
+index 38bf44410..e84b4e43c 100644
+--- a/renpy/main.py
++++ b/renpy/main.py
+@@ -222,11 +222,15 @@ def choose_variants():
+         renpy.config.variants.insert(0, "ios")  # type: ignore
+         renpy.config.variants.insert(0, "touch")  # type: ignore
+ 
+-        from pyobjus import autoclass  # type: ignore
++        if renpy.ios_shell:
++            # renpy-ios: UIDevice's userInterfaceIdiom, from the shell.
++            idiom = int(os.environ.get("RENPY_IOS_IDIOM", "0"))
++        else:
++            from pyobjus import autoclass  # type: ignore
+ 
+-        UIDevice = autoclass("UIDevice")
++            UIDevice = autoclass("UIDevice")
+ 
+-        idiom = UIDevice.currentDevice().userInterfaceIdiom
++            idiom = UIDevice.currentDevice().userInterfaceIdiom
+ 
+         print("iOS device idiom", idiom)
+ 
+diff --git a/renpy/translation/__init__.py b/renpy/translation/__init__.py
+index 8cb5aea2e..07e496b7b 100644
+--- a/renpy/translation/__init__.py
++++ b/renpy/translation/__init__.py
+@@ -1272,6 +1272,9 @@ def detect_user_locale():
+ 
+         Locale = autoclass("java.util.Locale")
+         locale_name = str(Locale.getDefault().getLanguage())
++    elif renpy.ios_shell:
++        # renpy-ios: NSLocale's first preferred language, from the shell.
++        locale_name = parse_bcp47_to_locale(os.environ.get("RENPY_IOS_LANGUAGE", "en"))
+     elif renpy.ios or renpy.macintosh:
+         import pyobjus  # type: ignore
+ 
+diff --git a/src/ffmedia.c b/src/ffmedia.c
+index be0631cc5..979f4f97f 100644
+--- a/src/ffmedia.c
++++ b/src/ffmedia.c
+@@ -307,7 +307,7 @@ typedef struct MediaState {
+ 	/* Are frame drops allowed? */
+ 	int frame_drops;
+ 
+-#ifdef __RENPY_W10M__
++#if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 	/* Video frames decoded a little too late, since the decoder last had
+ 	 * its work cut (see w10m_video_late). */
+ 	int w10m_late;
+@@ -692,9 +692,10 @@ static void check_surface_queue(MediaState *ms) {
+ /* Find decoder context ******************************************************/
+ 
+ 
+-#ifdef __RENPY_W10M__
++#if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ /*
+- * Windows 10 Mobile: a phone whose CPU can't decode a video in time gets it
++ * Windows 10 Mobile and iOS 5 and later (renpy-ios): a phone whose CPU
++ * can't decode a video in time gets it
+  * decoded with less work -- a little worse to look at, without the stutter.
+  * A phone that keeps up never gets here. The level is kept for the rest of
+  * the run, so the next video starts where this one ended up.
+@@ -1062,7 +1063,7 @@ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ 	// If we're behind on decoding the frame, drop it.
+ 	if (ms->video_pts_offset && (ms->video_pts_offset + pts < ms->video_read_time)) {
+ 
+-#ifdef __RENPY_W10M__
++#if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 		w10m_video_late(ms, ms->video_read_time - (ms->video_pts_offset + pts));
+ #endif
+ 
+@@ -1615,7 +1616,7 @@ static int decode_thread(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
+-#ifdef __RENPY_W10M__
++#if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 	w10m_apply_effort(ms->video_context);
+ #endif
+ 
+@@ -1833,7 +1834,7 @@ static int decode_sync_start(void *arg) {
+ 	ms->video_context = find_context(ctx, ms->video_stream);
+ 	ms->audio_context = find_context(ctx, ms->audio_stream);
+ 
+-#ifdef __RENPY_W10M__
++#if defined(__RENPY_W10M__) || defined(__RENPY_IOS__)
+ 	w10m_apply_effort(ms->video_context);
+ #endif
+ 

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 20:03:34 +0400
+Subject: [PATCH] SDL_opengl.h declares OpenGL on iOS too
+
+Ren'Py loads every GL function through SDL_GL_GetProcAddress, and needs
+only the types and constants of SDL_opengl.h, which iOS was left without.
+
+renpy-build's sdl3-opengl-ios.diff, by Tom Rothamel.
+---
+ include/SDL3/SDL_opengl.h | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/include/SDL3/SDL_opengl.h b/include/SDL3/SDL_opengl.h
+index 733f2b5..f411cf0 100644
+--- a/include/SDL3/SDL_opengl.h
++++ b/include/SDL3/SDL_opengl.h
+@@ -31,8 +31,6 @@
+ 
+ #include <SDL3/SDL_platform.h>
+ 
+-#ifndef SDL_PLATFORM_IOS  /* No OpenGL on iOS. */
+-
+ /*
+  * Mesa 3-D graphics library
+  *
+@@ -3096,6 +3094,4 @@ typedef void (APIENTRYP PFNGLMULTITEXCOORD4SVARBPROC) (GLenum target, const GLsh
+ 
+ #endif /* __gl_h_ */
+ 
+-#endif /* !SDL_PLATFORM_IOS */
+-
+ #endif /* SDL_opengl_h_ */

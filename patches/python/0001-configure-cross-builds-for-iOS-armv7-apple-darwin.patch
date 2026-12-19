@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 19:28:13 +0400
+Subject: [PATCH] configure: cross builds for iOS (armv7-apple-darwin)
+
+Cross builds were refused for any host but Linux, Cygwin, VxWorks and
+WebAssembly. An Apple host is Darwin, as uname says on the device: iOS 5
+is Darwin 11. The platform tag is darwin-arm.
+
+After renpy-build's cross-darwin.diff by Tom Rothamel.
+---
+ configure    | 16 ++++++++++++++++
+ configure.ac | 16 ++++++++++++++++
+ 2 files changed, 32 insertions(+)
+
+diff --git a/configure b/configure
+index 241cf8f..15b7132 100644
+--- a/configure
++++ b/configure
+@@ -4279,12 +4279,19 @@ then
+ 	*-*-wasi)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-apple-darwin*|*-apple-ios*)
++	    # iOS: Darwin, as uname says on an iOS 5 device.
++	    ac_sys_system=Darwin
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+ 		as_fn_error $? "cross build not supported for $host" "$LINENO" 5
+ 	esac
+ 	ac_sys_release=
++	case "$host" in
++	*-apple-darwin*|*-apple-ios*) ac_sys_release=11.0.0 ;;
++	esac
+     else
+ 	ac_sys_system=`uname -s`
+ 	if test "$ac_sys_system" = "AIX" \
+@@ -4341,6 +4348,15 @@ if test "$cross_compiling" = yes; then
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_cpu=$host_cpu
+ 		;;
++	*-apple-darwin*|*-apple-ios*)
++		case "$host_cpu" in
++		arm*)
++			_host_cpu=arm
++			;;
++		*)
++			_host_cpu=$host_cpu
++		esac
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+diff --git a/configure.ac b/configure.ac
+index 9270b5f..883e271 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -559,12 +559,19 @@ then
+ 	*-*-wasi)
+ 	    ac_sys_system=WASI
+ 	    ;;
++	*-apple-darwin*|*-apple-ios*)
++	    # iOS: Darwin, as uname says on an iOS 5 device.
++	    ac_sys_system=Darwin
++	    ;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"
+ 		AC_MSG_ERROR([cross build not supported for $host])
+ 	esac
+ 	ac_sys_release=
++	case "$host" in
++	*-apple-darwin*|*-apple-ios*) ac_sys_release=11.0.0 ;;
++	esac
+     else
+ 	ac_sys_system=`uname -s`
+ 	if test "$ac_sys_system" = "AIX" \
+@@ -619,6 +626,15 @@ if test "$cross_compiling" = yes; then
+ 	wasm32-*-* | wasm64-*-*)
+ 		_host_cpu=$host_cpu
+ 		;;
++	*-apple-darwin*|*-apple-ios*)
++		case "$host_cpu" in
++		arm*)
++			_host_cpu=arm
++			;;
++		*)
++			_host_cpu=$host_cpu
++		esac
++		;;
+ 	*)
+ 		# for now, limit cross builds to known configurations
+ 		MACHDEP="unknown"

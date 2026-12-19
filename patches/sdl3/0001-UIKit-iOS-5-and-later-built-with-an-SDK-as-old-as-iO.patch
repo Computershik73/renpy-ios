@@ -1,0 +1,1195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 19:48:56 +0400
+Subject: [PATCH] UIKit: iOS 5 and later, built with an SDK as old as iOS 9.3
+
+SDL's UIKit back end needs iOS 11 and an SDK for iOS 13 or later. For
+the 32-bit devices that stop at iOS 5 to 10, it is built here with the
+iOS 9.3 SDK and a 5.0 deployment target:
+
+- What an older SDK does not declare (scenes, the pointer and the
+  Pencil, presses, GCKeyboard and GCMouse, EDR, frame rate ranges, text
+  content types, safe areas) is left out by __IPHONE_OS_VERSION_MAX_ALLOWED,
+  as SDL already does for its newest calls.
+- What iOS 6 to 10 added is used behind a runtime check, with the
+  older way otherwise: CADisplayLink's frameInterval, UIScreen's scale,
+  the 60 Hz refresh rate, the Info.plist orientations, the APPLE
+  multisample extension, openURL:, the clipboard's string.
+- iOS 5 asks shouldAutorotateToInterfaceOrientation:, not
+  supportedInterfaceOrientations; and openURL with a source application.
+- Subscripts (objectForKeyedSubscript:, iOS 6) become objectForKey:.
+- No message box before iOS 8 (UIAlertController).
+---
+ src/main/ios/SDL_sysmain_callbacks.m      |  2 +
+ src/misc/ios/SDL_sysurl.m                 |  9 ++-
+ src/video/uikit/SDL_uikitappdelegate.h    |  2 +
+ src/video/uikit/SDL_uikitappdelegate.m    | 29 ++++++++--
+ src/video/uikit/SDL_uikitclipboard.m      | 11 +++-
+ src/video/uikit/SDL_uikitevents.m         | 29 ++++++++++
+ src/video/uikit/SDL_uikitmessagebox.m     | 16 +++++-
+ src/video/uikit/SDL_uikitmodes.h          |  3 +
+ src/video/uikit/SDL_uikitmodes.m          | 24 ++++++--
+ src/video/uikit/SDL_uikitopengles.m       |  2 +-
+ src/video/uikit/SDL_uikitopenglview.m     | 36 ++++++++++--
+ src/video/uikit/SDL_uikitpen.h            |  2 +-
+ src/video/uikit/SDL_uikitpen.m            | 13 ++++-
+ src/video/uikit/SDL_uikitvideo.h          |  2 +
+ src/video/uikit/SDL_uikitvideo.m          | 17 +++++-
+ src/video/uikit/SDL_uikitview.h           |  4 +-
+ src/video/uikit/SDL_uikitview.m           | 67 +++++++++++++++-------
+ src/video/uikit/SDL_uikitviewcontroller.h |  4 +-
+ src/video/uikit/SDL_uikitviewcontroller.m | 68 ++++++++++++++++-------
+ src/video/uikit/SDL_uikitwindow.m         | 46 ++++++++++++++-
+ 20 files changed, 314 insertions(+), 72 deletions(-)
+
+diff --git a/src/main/ios/SDL_sysmain_callbacks.m b/src/main/ios/SDL_sysmain_callbacks.m
+index 544f0d6..6e3b45c 100644
+--- a/src/main/ios/SDL_sysmain_callbacks.m
++++ b/src/main/ios/SDL_sysmain_callbacks.m
+@@ -47,6 +47,7 @@ static SDLIosMainCallbacksDisplayLink *globalDisplayLink;
+         // To enable this on phones, you should add the following line to Info.plist:
+         // <key>CADisableMinimumFrameDurationOnPhone</key> <true/>
+         // If main callbacks are used then this CADisplayLink will affect framerate, not one in SDL_uikitviewcontroller.
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000
+         if (@available(iOS 15.0, tvOS 15.0, *)) {
+             const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+             if (mode && mode->refresh_rate > 60.0f) {
+@@ -54,6 +55,7 @@ static SDLIosMainCallbacksDisplayLink *globalDisplayLink;
+                 self.displayLink.preferredFrameRateRange = CAFrameRateRangeMake((frame_rate * 2) / 3, frame_rate, frame_rate);
+             }
+         }
++#endif
+         [self.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+     }
+     return self;
+diff --git a/src/misc/ios/SDL_sysurl.m b/src/misc/ios/SDL_sysurl.m
+index a778be9..5b056a2 100644
+--- a/src/misc/ios/SDL_sysurl.m
++++ b/src/misc/ios/SDL_sysurl.m
+@@ -34,7 +34,14 @@ bool SDL_SYS_OpenURL(const char *url)
+         if (![[UIApplication sharedApplication] canOpenURL:nsurl]) {
+             return SDL_SetError("No handler registered for this type of URL");
+         }
+-        [[UIApplication sharedApplication] openURL:nsurl options:@{} completionHandler:^(BOOL success) {}];
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 100000
++        if (@available(iOS 10.0, tvOS 10.0, *)) {
++            [[UIApplication sharedApplication] openURL:nsurl options:@{} completionHandler:^(BOOL success) {}];
++            return true;
++        }
++#endif
++        // Before iOS 10.
++        [[UIApplication sharedApplication] openURL:nsurl];
+         return true;
+     }
+ }
+diff --git a/src/video/uikit/SDL_uikitappdelegate.h b/src/video/uikit/SDL_uikitappdelegate.h
+index ddd74fc..b92bc9d 100644
+--- a/src/video/uikit/SDL_uikitappdelegate.h
++++ b/src/video/uikit/SDL_uikitappdelegate.h
+@@ -29,6 +29,7 @@
+ 
+ @end
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ API_AVAILABLE(ios(13.0))
+ @interface SDLUIKitSceneDelegate : NSObject <UIApplicationDelegate, UIWindowSceneDelegate>
+ 
+@@ -37,6 +38,7 @@ API_AVAILABLE(ios(13.0))
+ - (void)hideLaunchScreen;
+ 
+ @end
++#endif
+ 
+ @interface SDLUIKitDelegate : NSObject <UIApplicationDelegate>
+ 
+diff --git a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/uikit/SDL_uikitappdelegate.m
+index 47de977..666582a 100644
+--- a/src/video/uikit/SDL_uikitappdelegate.m
++++ b/src/video/uikit/SDL_uikitappdelegate.m
+@@ -51,9 +51,11 @@ int SDL_RunApp(int argc, char *argv[], SDL_main_func mainFunction, void *reserve
+     @autoreleasepool {
+         NSString *name = nil;
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+         if (@available(iOS 13.0, tvOS 13.0, *)) {
+             name = [SDLUIKitSceneDelegate getSceneDelegateClassName];
+         }
++#endif
+         if (!name) {
+             name = [SDLUIKitDelegate getAppDelegateClassName];
+         }
+@@ -127,8 +129,12 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+     [self.storyboardViewController didMoveToParentViewController:self];
+ 
+ #ifndef SDL_PLATFORM_VISIONOS
++    // This class has both, whatever the system: UIKit declares them for iOS 7.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
+     UIApplication.sharedApplication.statusBarHidden = self.prefersStatusBarHidden;
+     UIApplication.sharedApplication.statusBarStyle = self.preferredStatusBarStyle;
++#pragma clang diagnostic pop
+ #endif
+ }
+ 
+@@ -143,11 +149,13 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+     if ([statusBarStyle isEqualToString:@"UIStatusBarStyleLightContent"]) {
+         return UIStatusBarStyleLightContent;
+     }
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+     if (@available(iOS 13.0, *)) {
+         if ([statusBarStyle isEqualToString:@"UIStatusBarStyleDarkContent"]) {
+             return UIStatusBarStyleDarkContent;
+         }
+     }
++#endif
+     return UIStatusBarStyleDefault;
+ }
+ 
+@@ -182,7 +190,7 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+     // A launch screen may not exist. Fall back to launch images in that case.
+     if (screenname) {
+         @try {
+-            self.view = [bundle loadNibNamed:screenname owner:self options:nil][0];
++            self.view = [[bundle loadNibNamed:screenname owner:self options:nil] objectAtIndex:0];
+         }
+         @catch (NSException *exception) {
+             /* If a launch screen name is specified but it fails to load, iOS
+@@ -220,8 +228,8 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+         // Xcode 5 introduced a dictionary of launch images in Info.plist.
+         if (launchimages) {
+             for (NSDictionary *dict in launchimages) {
+-                NSString *minversion = dict[@"UILaunchImageMinimumOSVersion"];
+-                NSString *sizestring = dict[@"UILaunchImageSize"];
++                NSString *minversion = [dict objectForKey:@"UILaunchImageMinimumOSVersion"];
++                NSString *sizestring = [dict objectForKey:@"UILaunchImageSize"];
+ 
+                 // Ignore this image if the current version is too low.
+                 if (minversion && !UIKit_IsSystemVersionAtLeast(minversion.doubleValue)) {
+@@ -238,7 +246,7 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+ 
+ #if !defined(SDL_PLATFORM_TVOS) && !defined(SDL_PLATFORM_VISIONOS)
+                 UIInterfaceOrientationMask orientmask = UIInterfaceOrientationMaskPortrait | UIInterfaceOrientationMaskPortraitUpsideDown;
+-                NSString *orientstring = dict[@"UILaunchImageOrientation"];
++                NSString *orientstring = [dict objectForKey:@"UILaunchImageOrientation"];
+ 
+                 if (orientstring) {
+                     if ([orientstring isEqualToString:@"PortraitUpsideDown"]) {
+@@ -258,7 +266,7 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+                 }
+ #endif
+ 
+-                imagename = dict[@"UILaunchImageName"];
++                imagename = [dict objectForKey:@"UILaunchImageName"];
+             }
+ 
+             if (imagename) {
+@@ -339,6 +347,7 @@ static UIImage *SDL_LoadLaunchImageNamed(NSString *name, int screenh)
+ @end // SDLLaunchScreenController
+ 
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ API_AVAILABLE(ios(13.0))
+ @implementation SDLUIKitSceneDelegate
+ {
+@@ -499,6 +508,7 @@ API_AVAILABLE(ios(13.0))
+ }
+ 
+ @end // SDLUIKitSceneDelegate
++#endif // __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ 
+ 
+ @implementation SDLUIKitDelegate
+@@ -663,13 +673,20 @@ API_AVAILABLE(ios(13.0))
+     SDL_SendDropComplete(NULL);
+ }
+ 
+-- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey, id> *)options
++- (BOOL)application:(UIApplication *)app openURL:(NSURL *)url options:(NSDictionary *)options
+ {
+     // TODO: Handle options
+     [self sendDropFileForURL:url fromSourceApplication:NULL];
+     return YES;
+ }
+ 
++// What iOS before 9 calls instead.
++- (BOOL)application:(UIApplication *)application openURL:(NSURL *)url sourceApplication:(NSString *)sourceApplication annotation:(id)annotation
++{
++    [self sendDropFileForURL:url fromSourceApplication:sourceApplication];
++    return YES;
++}
++
+ @end // SDLUIKitDelegate
+ 
+ #endif // SDL_VIDEO_DRIVER_UIKIT
+diff --git a/src/video/uikit/SDL_uikitclipboard.m b/src/video/uikit/SDL_uikitclipboard.m
+index d6927c5..c1e6806 100644
+--- a/src/video/uikit/SDL_uikitclipboard.m
++++ b/src/video/uikit/SDL_uikitclipboard.m
+@@ -68,7 +68,16 @@ bool UIKit_HasClipboardText(SDL_VideoDevice *_this)
+ {
+     @autoreleasepool {
+ #ifndef SDL_PLATFORM_TVOS
+-        if ([UIPasteboard generalPasteboard].hasStrings) {
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 100000
++        if (@available(iOS 10.0, *)) {
++            if ([UIPasteboard generalPasteboard].hasStrings) {
++                return true;
++            }
++            return false;
++        }
++#endif
++        // Before iOS 10, by asking for the text itself.
++        if ([UIPasteboard generalPasteboard].string.length > 0) {
+             return true;
+         }
+ #endif
+diff --git a/src/video/uikit/SDL_uikitevents.m b/src/video/uikit/SDL_uikitevents.m
+index 2a22347..e9fb785 100644
+--- a/src/video/uikit/SDL_uikitevents.m
++++ b/src/video/uikit/SDL_uikitevents.m
+@@ -178,6 +178,10 @@ void UIKit_PumpEvents(SDL_VideoDevice *_this)
+ #endif
+ }
+ 
++/* GCKeyboard and GCMouse are iOS 14's. A build with an older SDK (iOS 5-10)
++   has neither: keys come from the text field, the mouse from touches. */
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 140000
++
+ static id keyboard_connect_observer = nil;
+ static id keyboard_disconnect_observer = nil;
+ 
+@@ -458,4 +462,29 @@ void SDL_QuitGCMouse(void)
+     }
+ }
+ 
++#else // __IPHONE_OS_VERSION_MAX_ALLOWED < 140000
++
++void SDL_InitGCKeyboard(void)
++{
++}
++
++void SDL_QuitGCKeyboard(void)
++{
++}
++
++void SDL_InitGCMouse(void)
++{
++}
++
++bool SDL_GCMouseRelativeMode(void)
++{
++    return false;
++}
++
++void SDL_QuitGCMouse(void)
++{
++}
++
++#endif // __IPHONE_OS_VERSION_MAX_ALLOWED >= 140000
++
+ #endif // SDL_VIDEO_DRIVER_UIKIT
+diff --git a/src/video/uikit/SDL_uikitmessagebox.m b/src/video/uikit/SDL_uikitmessagebox.m
+index c38fbd5..da6b62d 100644
+--- a/src/video/uikit/SDL_uikitmessagebox.m
++++ b/src/video/uikit/SDL_uikitmessagebox.m
+@@ -49,7 +49,7 @@ static void UIKit_WaitUntilMessageBoxClosed(const SDL_MessageBoxData *messagebox
+     }
+ }
+ 
+-static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messageboxdata, int *buttonID)
++static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messageboxdata, int *buttonID) API_AVAILABLE(ios(8.0))
+ {
+     int i;
+     int __block clickedindex = messageboxdata->numbuttons;
+@@ -88,7 +88,12 @@ static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messag
+         [alert addAction:action];
+ 
+         if (sdlButton->flags & SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT) {
+-            alert.preferredAction = action;
++            if ([alert respondsToSelector:@selector(setPreferredAction:)]) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++                alert.preferredAction = action;
++#pragma clang diagnostic pop
++            }
+         }
+     }
+ 
+@@ -98,12 +103,14 @@ static BOOL UIKit_ShowMessageBoxAlertController(const SDL_MessageBoxData *messag
+     }
+ 
+     if (window == nil || window.rootViewController == nil) {
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+         if (@available(iOS 13.0, tvOS 13.0, *)) {
+             UIWindowScene *scene = UIKit_GetActiveWindowScene();
+             if (scene) {
+                 alertwindow = [[UIWindow alloc] initWithWindowScene:scene];
+             }
+         }
++#endif
+         if (!alertwindow) {
+ #ifdef SDL_PLATFORM_VISIONOS
+             alertwindow = [[UIWindow alloc] init];
+@@ -143,7 +150,10 @@ static void SDLCALL UIKit_ShowMessageBoxMainThreadCallback(void *userdata)
+ {
+     @autoreleasepool {
+         UIKit_ShowMessageBoxData *data = (UIKit_ShowMessageBoxData *) userdata;
+-        data->result = UIKit_ShowMessageBoxAlertController(data->messageboxdata, data->buttonID);
++        // UIAlertController is iOS 8's; before it there is no message box.
++        if (@available(iOS 8.0, tvOS 9.0, *)) {
++            data->result = UIKit_ShowMessageBoxAlertController(data->messageboxdata, data->buttonID);
++        }
+     }
+ }
+ 
+diff --git a/src/video/uikit/SDL_uikitmodes.h b/src/video/uikit/SDL_uikitmodes.h
+index 3d13b52..8c16796 100644
+--- a/src/video/uikit/SDL_uikitmodes.h
++++ b/src/video/uikit/SDL_uikitmodes.h
+@@ -43,6 +43,9 @@
+ 
+ #ifndef SDL_PLATFORM_VISIONOS
+ extern bool UIKit_IsDisplayLandscape(UIScreen *uiscreen);
++
++// UIScreen's nativeScale (iOS 8), or its scale before that.
++extern CGFloat UIKit_GetNativeScale(UIScreen *uiscreen);
+ #endif
+ 
+ extern bool UIKit_InitModes(SDL_VideoDevice *_this);
+diff --git a/src/video/uikit/SDL_uikitmodes.m b/src/video/uikit/SDL_uikitmodes.m
+index b7cb52e..f211bfc 100644
+--- a/src/video/uikit/SDL_uikitmodes.m
++++ b/src/video/uikit/SDL_uikitmodes.m
+@@ -128,10 +128,26 @@ static void UIKit_FreeDisplayModeData(SDL_DisplayMode *mode)
+     }
+ }
+ 
++CGFloat UIKit_GetNativeScale(UIScreen *uiscreen)
++{
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 80000
++    if (@available(iOS 8.0, tvOS 9.0, *)) {
++        return uiscreen.nativeScale;
++    }
++#endif
++    return uiscreen.scale;
++}
++
+ #ifndef SDL_PLATFORM_VISIONOS
+ static float UIKit_GetDisplayModeRefreshRate(UIScreen *uiscreen)
+ {
+-    return (float)uiscreen.maximumFramesPerSecond;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 103000
++    if (@available(iOS 10.3, tvOS 10.3, *)) {
++        return (float)uiscreen.maximumFramesPerSecond;
++    }
++#endif
++    // Every screen before iOS 10.3 draws 60 frames a second.
++    return 60.0f;
+ }
+ 
+ static bool UIKit_AddSingleDisplayMode(SDL_VideoDisplay *display, int w, int h,
+@@ -146,7 +162,7 @@ static bool UIKit_AddSingleDisplayMode(SDL_VideoDisplay *display, int w, int h,
+ 
+     mode.w = w;
+     mode.h = h;
+-    mode.pixel_density = uiscreen.nativeScale;
++    mode.pixel_density = UIKit_GetNativeScale(uiscreen);
+     mode.refresh_rate = UIKit_GetDisplayModeRefreshRate(uiscreen);
+     mode.format = SDL_PIXELFORMAT_ABGR8888;
+ 
+@@ -215,7 +231,7 @@ bool UIKit_AddDisplay(UIScreen *uiscreen, bool send_event)
+     SDL_zero(mode);
+     mode.w = (int)size.width;
+     mode.h = (int)size.height;
+-    mode.pixel_density = uiscreen.nativeScale;
++    mode.pixel_density = UIKit_GetNativeScale(uiscreen);
+     mode.format = SDL_PIXELFORMAT_ABGR8888;
+     mode.refresh_rate = UIKit_GetDisplayModeRefreshRate(uiscreen);
+ 
+@@ -240,7 +256,7 @@ bool UIKit_AddDisplay(UIScreen *uiscreen, bool send_event)
+     display.HDR.SDR_white_level = 1.0f;
+     display.HDR.HDR_headroom = 1.0f;
+ 
+-#ifndef SDL_PLATFORM_TVOS
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000
+     if (@available(iOS 16.0, *)) {
+         if (uiscreen.currentEDRHeadroom > 1.0f) {
+             display.HDR.HDR_headroom = uiscreen.currentEDRHeadroom;
+diff --git a/src/video/uikit/SDL_uikitopengles.m b/src/video/uikit/SDL_uikitopengles.m
+index db67a8e..ba15282 100644
+--- a/src/video/uikit/SDL_uikitopengles.m
++++ b/src/video/uikit/SDL_uikitopengles.m
+@@ -145,7 +145,7 @@ SDL_GLContext UIKit_GL_CreateContext(SDL_VideoDevice *_this, SDL_Window *window)
+             /* Set the scale to the natural scale factor of the screen - the
+              * backing dimensions of the OpenGL view will match the pixel
+              * dimensions of the screen rather than the dimensions in points. */
+-            scale = data.uiwindow.screen.nativeScale;
++            scale = UIKit_GetNativeScale(data.uiwindow.screen);
+         }
+ 
+         context = [[SDLEAGLContext alloc] initWithAPI:api sharegroup:sharegroup];
+diff --git a/src/video/uikit/SDL_uikitopenglview.m b/src/video/uikit/SDL_uikitopenglview.m
+index f3df20f..52a7b3d 100644
+--- a/src/video/uikit/SDL_uikitopenglview.m
++++ b/src/video/uikit/SDL_uikitopenglview.m
+@@ -27,6 +27,19 @@
+ #import "SDL_uikitopenglview.h"
+ #include "SDL_uikitwindow.h"
+ 
++/* glRenderbufferStorageMultisample is OpenGL ES 3, which iOS has since 7;
++   before it, ES 2 contexts have the APPLE_framebuffer_multisample one. */
++static void SDL_UIKit_RenderbufferStorageMultisample(GLenum target, GLsizei samples, GLenum format, GLsizei width, GLsizei height)
++{
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 70000
++    if (@available(iOS 7.0, tvOS 9.0, *)) {
++        glRenderbufferStorageMultisample(target, samples, format, width, height);
++        return;
++    }
++#endif
++    glRenderbufferStorageMultisampleAPPLE(target, samples, format, width, height);
++}
++
+ @implementation SDL_uikitopenglview
+ {
+     // The renderbuffer and framebuffer used to render to this layer.
+@@ -93,8 +106,17 @@
+             samples = SDL_min(samples, maxsamples);
+         }
+ 
+-        if (sRGB > 0) {
++        bool sRGBOK = false;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 70000
++        if (@available(iOS 7.0, tvOS 9.0, *)) {
++            sRGBOK = true;
++        }
++#endif
++        if (sRGB > 0 && sRGBOK) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
+             colorFormat = kEAGLColorFormatSRGBA8;
++#pragma clang diagnostic pop
+             colorBufferFormat = GL_SRGB8_ALPHA8;
+         } else if (rBits >= 8 || gBits >= 8 || bBits >= 8 || aBits > 0) {
+             // if user specifically requests rbg888 or some color format higher than 16bpp
+@@ -150,7 +172,7 @@
+             glGenRenderbuffers(1, &msaaRenderbuffer);
+             glBindRenderbuffer(GL_RENDERBUFFER, msaaRenderbuffer);
+ 
+-            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, colorBufferFormat, backingWidth, backingHeight);
++            SDL_UIKit_RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, colorBufferFormat, backingWidth, backingHeight);
+ 
+             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaaRenderbuffer);
+         }
+@@ -169,7 +191,7 @@
+             glBindRenderbuffer(GL_RENDERBUFFER, depthRenderbuffer);
+ 
+             if (samples > 0) {
+-                glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, depthBufferFormat, backingWidth, backingHeight);
++                SDL_UIKit_RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, depthBufferFormat, backingWidth, backingHeight);
+             } else {
+                 glRenderbufferStorage(GL_RENDERBUFFER, depthBufferFormat, backingWidth, backingHeight);
+             }
+@@ -234,14 +256,14 @@
+ 
+     if (msaaRenderbuffer != 0) {
+         glBindRenderbuffer(GL_RENDERBUFFER, msaaRenderbuffer);
+-        glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, colorBufferFormat, backingWidth, backingHeight);
++        SDL_UIKit_RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, colorBufferFormat, backingWidth, backingHeight);
+     }
+ 
+     if (depthRenderbuffer != 0) {
+         glBindRenderbuffer(GL_RENDERBUFFER, depthRenderbuffer);
+ 
+         if (samples > 0) {
+-            glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, depthBufferFormat, backingWidth, backingHeight);
++            SDL_UIKit_RenderbufferStorageMultisample(GL_RENDERBUFFER, samples, depthBufferFormat, backingWidth, backingHeight);
+         } else {
+             glRenderbufferStorage(GL_RENDERBUFFER, depthBufferFormat, backingWidth, backingHeight);
+         }
+@@ -287,6 +309,9 @@
+         /* OpenGL ES 3+ provides explicit MSAA resolves via glBlitFramebuffer.
+          * In OpenGL ES 1 and 2, MSAA resolves must be done via an extension. */
+         if (context.API >= kEAGLRenderingAPIOpenGLES3) {
++            // An ES 3 context exists from iOS 7 on.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
+             int w = backingWidth;
+             int h = backingHeight;
+             glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+@@ -295,6 +320,7 @@
+                 // Discard the contents of the MSAA drawable color buffer.
+                 glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 1, attachments);
+             }
++#pragma clang diagnostic pop
+         } else {
+             glResolveMultisampleFramebufferAPPLE();
+ 
+diff --git a/src/video/uikit/SDL_uikitpen.h b/src/video/uikit/SDL_uikitpen.h
+index 49693f3..12b7ae2 100644
+--- a/src/video/uikit/SDL_uikitpen.h
++++ b/src/video/uikit/SDL_uikitpen.h
+@@ -30,7 +30,7 @@ extern void UIKit_HandlePenMotion(SDL_uikitview *view, UITouch *pencil);
+ extern void UIKit_HandlePenPress(SDL_uikitview *view, UITouch *pencil);
+ extern void UIKit_HandlePenRelease(SDL_uikitview *view, UITouch *pencil);
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ extern void UIKit_HandlePenHover(SDL_uikitview *view, UIHoverGestureRecognizer *recognizer) API_AVAILABLE(ios(13.0));
+ #endif
+ 
+diff --git a/src/video/uikit/SDL_uikitpen.m b/src/video/uikit/SDL_uikitpen.m
+index ba4c629..89772ed 100644
+--- a/src/video/uikit/SDL_uikitpen.m
++++ b/src/video/uikit/SDL_uikitpen.m
+@@ -37,6 +37,7 @@
+ #endif
+ @end
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ @interface UIHoverGestureRecognizer (SDL)
+ #if !(__IPHONE_OS_VERSION_MAX_ALLOWED >= 160100)
+ @property (nonatomic, readonly) CGFloat zOffset;
+@@ -50,6 +51,7 @@
+ @property (nonatomic, readonly) CGFloat rollAngle;
+ #endif
+ @end
++#endif // __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ 
+ #endif // !SDL_PLATFORM_TVOS
+ 
+@@ -138,7 +140,7 @@ static void UIKit_HandlePenAxes(SDL_Window *window, NSTimeInterval nstimestamp,
+     }
+ }
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ extern void UIKit_HandlePenHover(SDL_uikitview *view, UIHoverGestureRecognizer *recognizer)
+ {
+     float zOffset = 0.0f;
+@@ -183,7 +185,14 @@ static void UIKit_HandlePenAxesFromUITouch(SDL_uikitview *view, UITouch *pencil)
+     const CGPoint point = [pencil locationInView:view];
+ 
+     // zOffset is zero here; if you're here, you're touching.
+-    UIKit_HandlePenAxes(window, [pencil timestamp], 0.0f, &point, [pencil force], [pencil maximumPossibleForce], [pencil azimuthAngleInView:view], [pencil altitudeAngle], rollAngle);
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90100
++    if (@available(iOS 9.1, tvOS 9.1, *)) {
++        UIKit_HandlePenAxes(window, [pencil timestamp], 0.0f, &point, [pencil force], [pencil maximumPossibleForce], [pencil azimuthAngleInView:view], [pencil altitudeAngle], rollAngle);
++        return;
++    }
++#endif
++    // No pencil before iOS 9.1: a touch with nothing more to say.
++    UIKit_HandlePenAxes(window, [pencil timestamp], 0.0f, &point, 1.0f, 1.0f, 0.0f, (float)(SDL_PI_D / 2.0), rollAngle);
+ }
+ 
+ void UIKit_HandlePenMotion(SDL_uikitview *view, UITouch *pencil)
+diff --git a/src/video/uikit/SDL_uikitvideo.h b/src/video/uikit/SDL_uikitvideo.h
+index 3db7f9b..b9120ad 100644
+--- a/src/video/uikit/SDL_uikitvideo.h
++++ b/src/video/uikit/SDL_uikitvideo.h
+@@ -41,7 +41,9 @@ extern CGRect UIKit_ComputeViewFrame(SDL_Window *window);
+ extern CGRect UIKit_ComputeViewFrame(SDL_Window *window, UIScreen *screen);
+ #endif
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ extern API_AVAILABLE(ios(13.0)) UIWindowScene *UIKit_GetActiveWindowScene(void);
++#endif
+ 
+ extern void UIKit_SetGameControllerInteraction(bool enabled);
+ extern void UIKit_SetViewGameControllerInteraction(UIView *view, bool enabled);
+diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
+index 97aeb94..3ada550 100644
+--- a/src/video/uikit/SDL_uikitvideo.m
++++ b/src/video/uikit/SDL_uikitvideo.m
+@@ -195,7 +195,7 @@ bool UIKit_IsSystemVersionAtLeast(double version)
+ 
+ SDL_SystemTheme UIKit_GetSystemTheme(void)
+ {
+-#ifndef SDL_PLATFORM_VISIONOS
++#if !defined(SDL_PLATFORM_VISIONOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 120000
+     if (@available(iOS 12.0, tvOS 10.0, *)) {
+         switch ([UIScreen mainScreen].traitCollection.userInterfaceStyle) {
+         case UIUserInterfaceStyleDark:
+@@ -255,6 +255,7 @@ CGRect UIKit_ComputeViewFrame(SDL_Window *window, UIScreen *screen)
+ }
+ #endif // SDL_PLATFORM_VISIONOS
+ 
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+ UIWindowScene *UIKit_GetActiveWindowScene(void)
+ {
+     if (@available(iOS 13.0, tvOS 13.0, *)) {
+@@ -290,9 +291,11 @@ UIWindowScene *UIKit_GetActiveWindowScene(void)
+ 
+     return nil;
+ }
++#endif
+ 
+ void UIKit_SetGameControllerInteraction(bool enabled)
+ {
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+     if (@available(iOS 13.0, tvOS 13.0, *)) {
+         NSSet<UIScene *> *connectedScenes = [UIApplication sharedApplication].connectedScenes;
+         for (UIScene *scene in connectedScenes) {
+@@ -306,6 +309,7 @@ void UIKit_SetGameControllerInteraction(bool enabled)
+             }
+         }
+     }
++#endif
+ }
+ 
+ void UIKit_SetViewGameControllerInteraction(UIView *view, bool enabled)
+@@ -340,8 +344,11 @@ void UIKit_ForceUpdateHomeIndicator(void)
+     if (focus) {
+         SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)focus->internal;
+         if (data != nil) {
+-            [data.viewcontroller performSelectorOnMainThread:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden) withObject:nil waitUntilDone:NO];
+-            [data.viewcontroller performSelectorOnMainThread:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures) withObject:nil waitUntilDone:NO];
++            // Both are iOS 11's; an older system has no home indicator.
++            if ([data.viewcontroller respondsToSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)]) {
++                [data.viewcontroller performSelectorOnMainThread:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden) withObject:nil waitUntilDone:NO];
++                [data.viewcontroller performSelectorOnMainThread:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures) withObject:nil waitUntilDone:NO];
++            }
+         }
+     }
+ #endif // !SDL_PLATFORM_TVOS
+@@ -386,7 +393,11 @@ bool SDL_IsIPad(void)
+ 
+ bool SDL_IsAppleTV(void)
+ {
++#ifdef SDL_PLATFORM_TVOS
+     return ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomTV);
++#else
++    return false;
++#endif
+ }
+ 
+ #endif // SDL_VIDEO_DRIVER_UIKIT
+diff --git a/src/video/uikit/SDL_uikitview.h b/src/video/uikit/SDL_uikitview.h
+index f6548b3..1acb696 100644
+--- a/src/video/uikit/SDL_uikitview.h
++++ b/src/video/uikit/SDL_uikitview.h
+@@ -23,7 +23,7 @@
+ 
+ #include "../SDL_sysvideo.h"
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400
+ @interface SDL_uikitview : UIView <UIPointerInteractionDelegate>
+ #else
+ @interface SDL_uikitview : UIView
+@@ -34,7 +34,7 @@
+ - (void)setSDLWindow:(SDL_Window *)window;
+ - (SDL_Window *)getSDLWindow;
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400
+ - (void)pencilHovering:(UIHoverGestureRecognizer *)recognizer API_AVAILABLE(ios(13.0));
+ 
+ - (UIPointerRegion *)pointerInteraction:(UIPointerInteraction *)interaction regionForRequest:(UIPointerRegionRequest *)request defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4));
+diff --git a/src/video/uikit/SDL_uikitview.m b/src/video/uikit/SDL_uikitview.m
+index d05a14a..89d577c 100644
+--- a/src/video/uikit/SDL_uikitview.m
++++ b/src/video/uikit/SDL_uikitview.m
+@@ -41,6 +41,16 @@
+ // This is defined in SDL_sysjoystick.m
+ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ 
++/* The pointer, the Pencil (iOS 13 and 13.4) and the keys of a hardware
++   keyboard as presses (iOS 13.4) are left out of a build with an older SDK,
++   as for iOS 5-10. */
++#if !defined(SDL_PLATFORM_TVOS) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400
++#define SDL_UIKIT_POINTER_AND_PENCIL 1
++#endif
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130400
++#define SDL_UIKIT_PRESSES 1
++#endif
++
+ @implementation SDL_uikitview
+ {
+     SDL_Window *sdlwindow;
+@@ -49,7 +59,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     SDL_TouchID indirectTouchId;
+     float pinch_scale;
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+     UIPointerInteraction *indirectPointerInteraction API_AVAILABLE(ios(13.4));
+ #endif
+ }
+@@ -95,6 +105,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+         self.multipleTouchEnabled = YES;
+         SDL_AddTouch(directTouchId, SDL_TOUCH_DEVICE_DIRECT, "");
+ 
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+         if (@available(iOS 13.0, *)) {
+             UIHoverGestureRecognizer *pencilRecognizer = [[UIHoverGestureRecognizer alloc] initWithTarget:self action:@selector(pencilHovering:)];
+             pencilRecognizer.allowedTouchTypes = @[@(UITouchTypePencil)];
+@@ -109,6 +120,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+             indirectPointerRecognizer.allowedTouchTypes = @[@(UITouchTypeIndirectPointer)];
+             [self addGestureRecognizer:indirectPointerRecognizer];
+         }
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ #endif // !defined(SDL_PLATFORM_TVOS)
+     }
+ 
+@@ -176,7 +188,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     return sdlwindow;
+ }
+ 
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+ 
+ - (UIPointerRegion *)pointerInteraction:(UIPointerInteraction *)interaction regionForRequest:(UIPointerRegionRequest *)request defaultRegion:(UIPointerRegion *)defaultRegion API_AVAILABLE(ios(13.4))
+ {
+@@ -290,13 +302,17 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+     UIKit_HandlePenRelease(self, touch);
+ }
+ 
+-#endif // !defined(SDL_PLATFORM_TVOS)
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ 
+ - (SDL_TouchDeviceType)touchTypeForTouch:(UITouch *)touch
+ {
+-    if (touch.type == UITouchTypeIndirect) {
+-        return SDL_TOUCH_DEVICE_INDIRECT_RELATIVE;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000
++    if (@available(iOS 9.0, tvOS 9.0, *)) {
++        if (touch.type == UITouchTypeIndirect) {
++            return SDL_TOUCH_DEVICE_INDIRECT_RELATIVE;
++        }
+     }
++#endif
+     return SDL_TOUCH_DEVICE_DIRECT;
+ }
+ 
+@@ -326,13 +342,20 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ 
+ - (float)pressureForTouch:(UITouch *)touch
+ {
+-    return (float)touch.force;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 90000
++    if (@available(iOS 9.0, tvOS 9.0, *)) {
++        return (float)touch.force;
++    }
++#endif
++    // Before iOS 9 a touch has no force: full pressure, as SDL reports
++    // touches it knows nothing more about.
++    return 1.0f;
+ }
+ 
+ - (void)touchesBegan:(NSSet *)touches withEvent:(UIEvent *)event
+ {
+     for (UITouch *touch in touches) {
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+                 [self pencilPressed:touch];
+@@ -346,7 +369,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+                 continue;
+             }
+         }
+-#endif // !defined(SDL_PLATFORM_TVOS)
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ 
+         SDL_TouchDeviceType touchType = [self touchTypeForTouch:touch];
+         SDL_TouchID touchId = [self touchIdForType:touchType];
+@@ -368,7 +391,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ - (void)touchesEnded:(NSSet *)touches withEvent:(UIEvent *)event
+ {
+     for (UITouch *touch in touches) {
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+                 [self pencilReleased:touch];
+@@ -382,7 +405,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+                 continue;
+             }
+         }
+-#endif // !defined(SDL_PLATFORM_TVOS)
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ 
+         SDL_TouchDeviceType touchType = [self touchTypeForTouch:touch];
+         SDL_TouchID touchId = [self touchIdForType:touchType];
+@@ -404,7 +427,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ - (void)touchesCancelled:(NSSet *)touches withEvent:(UIEvent *)event
+ {
+     for (UITouch *touch in touches) {
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+                 [self pencilReleased:touch];
+@@ -418,7 +441,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+                 continue;
+             }
+         }
+-#endif // !defined(SDL_PLATFORM_TVOS)
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ 
+         SDL_TouchDeviceType touchType = [self touchTypeForTouch:touch];
+         SDL_TouchID touchId = [self touchIdForType:touchType];
+@@ -438,7 +461,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ - (void)touchesMoved:(NSSet *)touches withEvent:(UIEvent *)event
+ {
+     for (UITouch *touch in touches) {
+-#if !defined(SDL_PLATFORM_TVOS)
++#ifdef SDL_UIKIT_POINTER_AND_PENCIL
+         if (@available(iOS 13.0, *)) {
+             if (touch.type == UITouchTypePencil) {
+                 [self pencilMoving:touch];
+@@ -452,7 +475,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+                 continue;
+             }
+         }
+-#endif  // !defined(SDL_PLATFORM_TVOS)
++#endif // SDL_UIKIT_POINTER_AND_PENCIL
+ 
+         SDL_TouchDeviceType touchType = [self touchTypeForTouch:touch];
+         SDL_TouchID touchId = [self touchIdForType:touchType];
+@@ -471,12 +494,16 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ 
+ - (void)safeAreaInsetsDidChange
+ {
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000
+     // Update the safe area insets
+-    SDL_SetWindowSafeAreaInsets(sdlwindow,
+-                                (int)SDL_ceilf(self.safeAreaInsets.left),
+-                                (int)SDL_ceilf(self.safeAreaInsets.right),
+-                                (int)SDL_ceilf(self.safeAreaInsets.top),
+-                                (int)SDL_ceilf(self.safeAreaInsets.bottom));
++    if (@available(iOS 11.0, tvOS 11.0, *)) {
++        SDL_SetWindowSafeAreaInsets(sdlwindow,
++                                    (int)SDL_ceilf(self.safeAreaInsets.left),
++                                    (int)SDL_ceilf(self.safeAreaInsets.right),
++                                    (int)SDL_ceilf(self.safeAreaInsets.top),
++                                    (int)SDL_ceilf(self.safeAreaInsets.bottom));
++    }
++#endif
+ }
+ 
+ #if !defined(SDL_PLATFORM_TVOS)
+@@ -512,6 +539,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ }
+ #endif
+ 
++#ifdef SDL_UIKIT_PRESSES
+ - (SDL_Scancode)scancodeFromPress:(UIPress *)press
+ {
+     if (press.key != nil) {
+@@ -602,6 +630,7 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+         [super pressesChanged:presses withEvent:event];
+     }
+ }
++#endif // SDL_UIKIT_PRESSES
+ 
+ #ifdef SDL_PLATFORM_TVOS
+ - (void)swipeGesture:(UISwipeGestureRecognizer *)gesture
+diff --git a/src/video/uikit/SDL_uikitviewcontroller.h b/src/video/uikit/SDL_uikitviewcontroller.h
+index a758de7..63d9275 100644
+--- a/src/video/uikit/SDL_uikitviewcontroller.h
++++ b/src/video/uikit/SDL_uikitviewcontroller.h
+@@ -45,7 +45,7 @@
+ 
+ - (instancetype)initWithSDLWindow:(SDL_Window *)_window;
+ 
+-- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection;
++- (void)traitCollectionDidChange:(UITraitCollection *)previousTraitCollection API_AVAILABLE(ios(8.0));
+ 
+ - (void)setAnimationCallback:(int)interval
+                     callback:(void (*)(void *))callback
+@@ -63,7 +63,7 @@
+ - (NSUInteger)supportedInterfaceOrientations;
+ - (BOOL)prefersStatusBarHidden;
+ - (BOOL)prefersHomeIndicatorAutoHidden;
+-- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures;
++- (UIRectEdge)preferredScreenEdgesDeferringSystemGestures API_AVAILABLE(ios(7.0));
+ 
+ @property(nonatomic, assign) int homeIndicatorHidden;
+ #endif
+diff --git a/src/video/uikit/SDL_uikitviewcontroller.m b/src/video/uikit/SDL_uikitviewcontroller.m
+index e9b48c2..64c5bc4 100644
+--- a/src/video/uikit/SDL_uikitviewcontroller.m
++++ b/src/video/uikit/SDL_uikitviewcontroller.m
+@@ -49,8 +49,11 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+     @autoreleasepool {
+         SDL_uikitviewcontroller *viewcontroller = (__bridge SDL_uikitviewcontroller *)userdata;
+         viewcontroller.homeIndicatorHidden = (hint && *hint) ? SDL_atoi(hint) : -1;
+-        [viewcontroller setNeedsUpdateOfHomeIndicatorAutoHidden];
+-        [viewcontroller setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
++        // iOS 11's: an older system has no home indicator.
++        if ([viewcontroller respondsToSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)]) {
++            [viewcontroller performSelector:@selector(setNeedsUpdateOfHomeIndicatorAutoHidden)];
++            [viewcontroller performSelector:@selector(setNeedsUpdateOfScreenEdgesDeferringSystemGestures)];
++        }
+     }
+ }
+ #endif
+@@ -109,6 +112,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+         // Enable high refresh rates on iOS
+         // To enable this on phones, you should add the following line to Info.plist:
+         // <key>CADisableMinimumFrameDurationOnPhone</key> <true/>
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 150000
+         if (@available(iOS 15.0, tvOS 15.0, *)) {
+             const SDL_DisplayMode *mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+             if (mode && mode->refresh_rate > 60.0f) {
+@@ -118,6 +122,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+                 [displayLink addToRunLoop:NSRunLoop.currentRunLoop forMode:NSDefaultRunLoopMode];
+             }
+         }
++#endif
+     }
+     return self;
+ }
+@@ -171,9 +176,17 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+ #ifdef SDL_PLATFORM_VISIONOS
+     displayLink.preferredFramesPerSecond = 90 / animationInterval;      //TODO: Get frame max frame rate on visionOS
+ #else
+-    SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 103000
++    if (@available(iOS 10.3, *)) {
++        SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+ 
+-    displayLink.preferredFramesPerSecond = data.uiwindow.screen.maximumFramesPerSecond / animationInterval;
++        displayLink.preferredFramesPerSecond = data.uiwindow.screen.maximumFramesPerSecond / animationInterval;
++    } else
++#endif
++    {
++        // Before iOS 10.3 every screen draws 60 frames a second.
++        displayLink.frameInterval = animationInterval;
++    }
+ #endif
+ 
+     [displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSDefaultRunLoopMode];
+@@ -218,6 +231,12 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+     return UIKit_GetSupportedOrientations(window);
+ }
+ 
++// iOS 5 asks this instead of the two above.
++- (BOOL)shouldAutorotateToInterfaceOrientation:(UIInterfaceOrientation)orientation
++{
++    return (UIKit_GetSupportedOrientations(window) & (1 << orientation)) != 0;
++}
++
+ - (BOOL)prefersStatusBarHidden
+ {
+     BOOL hidden = (window->flags & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_BORDERLESS)) != 0;
+@@ -306,7 +325,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+                  object:nil];
+ }
+ 
+-- (NSArray *)keyCommands
++- (NSArray *)keyCommands API_AVAILABLE(ios(7.0))
+ {
+     NSMutableArray *commands = [[NSMutableArray alloc] init];
+     [commands addObject:[UIKeyCommand keyCommandWithInput:UIKeyInputUpArrow modifierFlags:kNilOptions action:@selector(handleCommand:)]];
+@@ -317,7 +336,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+     return [NSArray arrayWithArray:commands];
+ }
+ 
+-- (void)handleCommand:(UIKeyCommand *)keyCommand
++- (void)handleCommand:(UIKeyCommand *)keyCommand API_AVAILABLE(ios(7.0))
+ {
+     SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+     NSString *input = keyCommand.input;
+@@ -356,7 +375,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+     }
+ }
+ 
+-- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator
++- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator API_AVAILABLE(ios(8.0))
+ {
+     [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+     rotatingOrientation = YES;
+@@ -390,6 +409,17 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+                     object:nil];
+ }
+ 
++/* UITextField's textContentType came with iOS 10, its values with the SDKs
++   up to iOS 12. Built with an older SDK, SDL sets no content type. */
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 120000
++#define SDL_UIKIT_SET_TEXT_CONTENT_TYPE(t)          \
++    if (@available(iOS 10.0, tvOS 10.0, *)) {       \
++        textField.textContentType = t;              \
++    }
++#else
++#define SDL_UIKIT_SET_TEXT_CONTENT_TYPE(t)
++#endif
++
+ - (void)setTextFieldProperties:(SDL_PropertiesID) props
+ {
+     textField.secureTextEntry = NO;
+@@ -398,48 +428,48 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+     default:
+     case SDL_TEXTINPUT_TYPE_TEXT:
+         textField.keyboardType = UIKeyboardTypeDefault;
+-        textField.textContentType = nil;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(nil);
+         break;
+     case SDL_TEXTINPUT_TYPE_TEXT_NAME:
+         textField.keyboardType = UIKeyboardTypeDefault;
+-        textField.textContentType = UITextContentTypeName;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypeName);
+         break;
+     case SDL_TEXTINPUT_TYPE_TEXT_EMAIL:
+         textField.keyboardType = UIKeyboardTypeEmailAddress;
+-        textField.textContentType = UITextContentTypeEmailAddress;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypeEmailAddress);
+         break;
+     case SDL_TEXTINPUT_TYPE_TEXT_USERNAME:
+         textField.keyboardType = UIKeyboardTypeDefault;
+-        textField.textContentType = UITextContentTypeUsername;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypeUsername);
+         break;
+     case SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_HIDDEN:
+         textField.keyboardType = UIKeyboardTypeDefault;
+-        textField.textContentType = UITextContentTypePassword;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypePassword);
+         textField.secureTextEntry = YES;
+         break;
+     case SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_VISIBLE:
+         textField.keyboardType = UIKeyboardTypeDefault;
+-        textField.textContentType = UITextContentTypePassword;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypePassword);
+         break;
+     case SDL_TEXTINPUT_TYPE_NUMBER:
+         textField.keyboardType = UIKeyboardTypeDecimalPad;
+-        textField.textContentType = nil;
++        SDL_UIKIT_SET_TEXT_CONTENT_TYPE(nil);
+         break;
+     case SDL_TEXTINPUT_TYPE_NUMBER_PASSWORD_HIDDEN:
+         textField.keyboardType = UIKeyboardTypeNumberPad;
+         if (@available(iOS 12.0, tvOS 12.0, *)) {
+-            textField.textContentType = UITextContentTypeOneTimeCode;
++            SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypeOneTimeCode);
+         } else {
+-            textField.textContentType = nil;
++            SDL_UIKIT_SET_TEXT_CONTENT_TYPE(nil);
+         }
+         textField.secureTextEntry = YES;
+         break;
+     case SDL_TEXTINPUT_TYPE_NUMBER_PASSWORD_VISIBLE:
+         textField.keyboardType = UIKeyboardTypeNumberPad;
+         if (@available(iOS 12.0, tvOS 12.0, *)) {
+-            textField.textContentType = UITextContentTypeOneTimeCode;
++            SDL_UIKIT_SET_TEXT_CONTENT_TYPE(UITextContentTypeOneTimeCode);
+         } else {
+-            textField.textContentType = nil;
++            SDL_UIKIT_SET_TEXT_CONTENT_TYPE(nil);
+         }
+         break;
+     }
+@@ -540,7 +570,7 @@ static void SDLCALL SDL_HideHomeIndicatorHintChanged(void *userdata, const char
+ - (void)keyboardWillShow:(NSNotification *)notification
+ {
+ #ifndef SDL_PLATFORM_TVOS
+-    CGRect kbrect = [[notification userInfo][UIKeyboardFrameEndUserInfoKey] CGRectValue];
++    CGRect kbrect = [[[notification userInfo] objectForKey:UIKeyboardFrameEndUserInfoKey] CGRectValue];
+ 
+     /* The keyboard rect is in the coordinate space of the screen/window, but we
+      * want its height in the coordinate space of the view. */
+diff --git a/src/video/uikit/SDL_uikitwindow.m b/src/video/uikit/SDL_uikitwindow.m
+index 0ee7364..3867d8e 100644
+--- a/src/video/uikit/SDL_uikitwindow.m
++++ b/src/video/uikit/SDL_uikitwindow.m
+@@ -172,6 +172,7 @@ bool UIKit_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
+ #endif // !SDL_PLATFORM_TVOS
+ 
+         UIWindow *uiwindow = nil;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+         if (@available(iOS 13.0, tvOS 13.0, *)) {
+             UIWindowScene *scene = (__bridge UIWindowScene *)SDL_GetPointerProperty(create_props, SDL_PROP_WINDOW_CREATE_WINDOWSCENE_POINTER, NULL);
+             if (!scene) {
+@@ -181,6 +182,7 @@ bool UIKit_CreateWindow(SDL_VideoDevice *_this, SDL_Window *window, SDL_Properti
+                 uiwindow = [[UIWindow alloc] initWithWindowScene:scene];
+             }
+         }
++#endif
+         if (!uiwindow) {
+             // ignore the size user requested, and make a fullscreen window
+ #ifdef SDL_PLATFORM_VISIONOS
+@@ -283,7 +285,10 @@ static void UIKit_UpdateWindowBorder(SDL_VideoDevice *_this, SDL_Window *window)
+             [UIApplication sharedApplication].statusBarHidden = NO;
+         }
+ 
+-        [viewcontroller setNeedsStatusBarAppearanceUpdate];
++        // iOS 7's; before it the status bar follows statusBarHidden alone.
++        if ([viewcontroller respondsToSelector:@selector(setNeedsStatusBarAppearanceUpdate)]) {
++            [viewcontroller performSelector:@selector(setNeedsStatusBarAppearanceUpdate)];
++        }
+     }
+ 
+     // Update the view's frame to account for the status bar change.
+@@ -326,9 +331,11 @@ void UIKit_UpdatePointerLock(SDL_VideoDevice *_this, SDL_Window *window)
+     @autoreleasepool {
+         SDL_UIKitWindowData *data = (__bridge SDL_UIKitWindowData *)window->internal;
+         SDL_uikitviewcontroller *viewcontroller = data.viewcontroller;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 140000
+         if (@available(iOS 14.0, *)) {
+             [viewcontroller setNeedsUpdateOfPrefersPointerLocked];
+         }
++#endif
+     }
+ #endif // !SDL_PLATFORM_TVOS
+ }
+@@ -374,7 +381,7 @@ void UIKit_GetWindowSizeInPixels(SDL_VideoDevice *_this, SDL_Window *window, int
+ 
+         if (window->flags & SDL_WINDOW_HIGH_PIXEL_DENSITY) {
+ #ifndef SDL_PLATFORM_VISIONOS
+-            scale = windata.uiwindow.screen.nativeScale;
++            scale = UIKit_GetNativeScale(windata.uiwindow.screen);
+ #else
+             scale = 2.0;
+ #endif
+@@ -389,6 +396,33 @@ void UIKit_GetWindowSizeInPixels(SDL_VideoDevice *_this, SDL_Window *window, int
+ }
+ 
+ #ifndef SDL_PLATFORM_TVOS
++// The orientations Info.plist allows, as iOS 6 and later work them out.
++static NSUInteger UIKit_GetInfoPlistOrientations(void)
++{
++    NSBundle *bundle = [NSBundle mainBundle];
++    NSArray *names = nil;
++    NSUInteger mask = 0;
++
++    if ([UIDevice currentDevice].userInterfaceIdiom == UIUserInterfaceIdiomPad) {
++        names = [bundle objectForInfoDictionaryKey:@"UISupportedInterfaceOrientations~ipad"];
++    }
++    if (!names) {
++        names = [bundle objectForInfoDictionaryKey:@"UISupportedInterfaceOrientations"];
++    }
++    for (NSString *name in names) {
++        if ([name isEqualToString:@"UIInterfaceOrientationPortrait"]) {
++            mask |= UIInterfaceOrientationMaskPortrait;
++        } else if ([name isEqualToString:@"UIInterfaceOrientationPortraitUpsideDown"]) {
++            mask |= UIInterfaceOrientationMaskPortraitUpsideDown;
++        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeLeft"]) {
++            mask |= UIInterfaceOrientationMaskLandscapeLeft;
++        } else if ([name isEqualToString:@"UIInterfaceOrientationLandscapeRight"]) {
++            mask |= UIInterfaceOrientationMaskLandscapeRight;
++        }
++    }
++    return mask ? mask : UIInterfaceOrientationMaskAll;
++}
++
+ NSUInteger
+ UIKit_GetSupportedOrientations(SDL_Window *window)
+ {
+@@ -402,10 +436,16 @@ UIKit_GetSupportedOrientations(SDL_Window *window)
+ 
+         /* Get all possible valid orientations. If the app delegate doesn't tell
+          * us, we get the orientations from Info.plist via UIApplication. */
+-        if ([app.delegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)]) {
++        if (![app respondsToSelector:@selector(supportedInterfaceOrientationsForWindow:)]) {
++            // iOS 5: neither asks; Info.plist says.
++            validOrientations = UIKit_GetInfoPlistOrientations();
++        } else if ([app.delegate respondsToSelector:@selector(application:supportedInterfaceOrientationsForWindow:)]) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
+             validOrientations = [app.delegate application:app supportedInterfaceOrientationsForWindow:data.uiwindow];
+         } else {
+             validOrientations = [app supportedInterfaceOrientationsForWindow:data.uiwindow];
++#pragma clang diagnostic pop
+         }
+ 
+         if (hint != NULL) {

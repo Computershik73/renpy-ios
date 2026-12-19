@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 22:20:46 +0400
+Subject: [PATCH] UIKit: before iOS 8, a landscape view keeps an upright frame
+
+UIKit_ComputeViewFrame swaps the window's width and height when the
+interface is landscape and the window is not, as iOS 8 and later lay a
+window out in the interface's orientation. Before iOS 8 the window stays
+upright and UIKit turns the root view by a transform: there, a swapped
+frame turned the view's bounds back to upright (768x1024 on an iPad 2 in
+landscape), and the game was drawn letterboxed across a portrait view.
+The frame is the window's bounds as they are.
+---
+ src/video/uikit/SDL_uikitvideo.m | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/video/uikit/SDL_uikitvideo.m b/src/video/uikit/SDL_uikitvideo.m
+index 3ada550..e7ad532 100644
+--- a/src/video/uikit/SDL_uikitvideo.m
++++ b/src/video/uikit/SDL_uikitvideo.m
+@@ -229,6 +229,16 @@ CGRect UIKit_ComputeViewFrame(SDL_Window *window, UIScreen *screen)
+     }
+ 
+ #ifndef SDL_PLATFORM_TVOS
++    /* Before iOS 8 the screen's and the window's coordinates are those of the
++     * device held upright, whatever the interface's orientation: UIKit turns
++     * the root view by a transform, and the view's frame stays upright while
++     * its bounds turn. Turned here as well, the frame would turn the bounds
++     * back to upright, and a landscape game would be drawn across a portrait
++     * view. */
++    if (!UIKit_IsSystemVersionAtLeast(8.0)) {
++        return frame;
++    }
++
+     /* iOS 10 seems to have a bug where, in certain conditions, putting the
+      * device to sleep with the a landscape-only app open, re-orienting the
+      * device to portrait, and turning it back on will result in the screen

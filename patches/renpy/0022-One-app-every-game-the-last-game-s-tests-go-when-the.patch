@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 22:33:36 +0400
+Subject: [PATCH] One app, every game: the last game's tests go when the next
+ one starts
+
+renpy.test.testexecution keeps the test cases of every script it has
+loaded, and refuses one whose name it has from another file. Switching
+from one game to another in the same process (renpy-ios, Windows 10
+Mobile), the second game's 'global' suite clashed with the first's: the
+Tutorial, started after The Question, stopped with "The test 'global' is
+defined twice". The dictionary is emptied at the switch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/bootstrap.py | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/renpy/bootstrap.py b/renpy/bootstrap.py
+index 9e3675d12..b64946adf 100644
+--- a/renpy/bootstrap.py
++++ b/renpy/bootstrap.py
+@@ -451,6 +451,16 @@ def bootstrap(renpy_base: str):
+             if (renpy.uwp or renpy.ios_shell) and os.environ.get(switch):
+                 original_basedir = os.environ.pop(switch)
+ 
++                # The tests the last game registered stay in the module's
++                # dictionary through the restart; the next game's own
++                # (every Ren'Py game has a 'global' suite) would clash.
++                try:
++                    import renpy.test.testexecution
++
++                    renpy.test.testexecution.testcases.clear()
++                except Exception:
++                    pass
++
+                 # The next game gets a window and a GL context of its own, as
+                 # at a fresh start. Kept from the previous game, they left the
+                 # new main menu without its images.

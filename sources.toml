@@ -1,0 +1,137 @@
+# The third-party sources, at the versions renpy-build uses for this Ren'Py
+# (the same ones renpy-w10m builds), with the port's patches. tools/sources.py
+# downloads each once, checks its SHA-256, unpacks it, applies the patches in
+# order and tells Theos (build/theos/sources.mk) and the scripts
+# (build/sources.sh) where it is: $RENPY_IOS_SRC/<name>-<sha256's first 8>.
+#
+# What Python's ssl, hashlib, ctypes, sqlite3 and lzma modules are built on:
+# OpenSSL, libffi and xz (by their own build systems, tools/prepare.mk) and
+# SQLite's amalgamation; SQLite, which renpy-build leaves out, is 3.46.1.
+# certifi's certificates are what ssl checks servers against (the shell points
+# SSL_CERT_FILE at its cacert.pem): iOS keeps its own where OpenSSL can't read
+# them.
+
+
+[zlib]
+url = "https://zlib.net/fossils/zlib-1.3.1.tar.gz"
+sha256 = "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+strip = 1
+
+[bzip2]
+url = "https://sourceware.org/pub/bzip2/bzip2-1.0.8.tar.gz"
+sha256 = "ab5a03176ee106d3f0fa90e381da478ddae405918153cca248e682cd0c4a2269"
+strip = 1
+
+[libpng]
+url = "https://download.sourceforge.net/libpng/libpng-1.6.43.tar.gz"
+sha256 = "e804e465d4b109b5ad285a8fb71f0dd3f74f0068f91ce3cdfde618180c174925"
+strip = 1
+
+[libjpeg]
+url = "https://download.sourceforge.net/libjpeg-turbo/libjpeg-turbo-1.5.3.tar.gz"
+sha256 = "b24890e2bb46e12e72a79f7e965f409f4e16466d00e1dd15d93d73ee6b592523"
+strip = 1
+
+[libwebp]
+url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/libwebp-1.6.0.tar.gz"
+sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
+strip = 1
+
+[brotli]
+url = "https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz"
+sha256 = "e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff"
+strip = 1
+
+[freetype]
+url = "https://download.sourceforge.net/freetype/freetype-2.13.3.tar.gz"
+sha256 = "5c3a8e78f7b24c20b25b54ee575d6daa40007a5f4eea2845861c3409b3021747"
+strip = 1
+
+[harfbuzz]
+url = "https://github.com/harfbuzz/harfbuzz/releases/download/8.0.1/harfbuzz-8.0.1.tar.xz"
+sha256 = "c1ce780acd385569f25b9a29603d1d5bc71e6940e55bfdd4f7266fad50e42620"
+strip = 1
+
+[fribidi]
+url = "https://github.com/fribidi/fribidi/releases/download/v1.0.7/fribidi-1.0.7.tar.bz2"
+sha256 = "5ab5f21e9f2fc57b4b40f8ea8f14dba78a5cc46d9cf94bc5e00a58e6886a935d"
+strip = 1
+
+[ffmpeg]
+url = "https://ffmpeg.org/releases/ffmpeg-4.3.1.tar.gz"
+sha256 = "45035f15d6f192772de2309c846e1d60472694f479679354a39c699719e53772"
+strip = 1
+patches = [
+    "patches/ffmpeg/0001-0001-ff_seek_frame_binary-uninitialised.patch",
+    "patches/ffmpeg/0002-VP9-skip-the-loop-filter-when-asked-to-skip_loop_fil.patch",
+]
+
+[sdl3]
+url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.8/SDL3-3.4.8.tar.gz"
+sha256 = "e9fff7467fb60f037e6708da18b25560649e4c63edc2a69bb871b960d9cbfbba"
+strip = 1
+patches = [
+    "patches/sdl3/0001-UIKit-iOS-5-and-later-built-with-an-SDK-as-old-as-iO.patch",
+    "patches/sdl3/0002-CoreAudio-the-audio-session-of-iOS-5-and-6.patch",
+    "patches/sdl3/0003-SDL_opengl.h-declares-OpenGL-on-iOS-too.patch",
+    "patches/sdl3/0004-Joysticks-the-Apple-MFi-driver-only-where-it-is-buil.patch",
+    "patches/sdl3/0005-UIKit-arm64-from-iOS-7-with-the-newest-SDK.patch",
+    "patches/sdl3/0006-UIKit-message-boxes-before-iOS-8-with-UIAlertView.patch",
+    "patches/sdl3/0007-UIKit-a-window-turns-to-an-orientation-it-allows-whe.patch",
+    "patches/sdl3/0008-UIKit-before-iOS-8-a-landscape-view-keeps-an-upright.patch",
+]
+
+[sdl3_image]
+url = "https://github.com/libsdl-org/SDL_image/releases/download/release-3.4.0/SDL3_image-3.4.0.tar.gz"
+sha256 = "2ceb75eab4235c2c7e93dafc3ef3268ad368ca5de40892bf8cffdd510f29d9d8"
+strip = 1
+
+[python]
+url = "https://www.python.org/ftp/python/3.12.8/Python-3.12.8.tar.xz"
+sha256 = "c909157bb25ec114e5869124cc2a9c4a4d4c1e957ca4ff553f1edc692101154e"
+strip = 1
+patches = [
+    "patches/python/0001-configure-cross-builds-for-iOS-armv7-apple-darwin.patch",
+    "patches/python/0002-iOS-before-9-the-thread-state-in-a-pthread-key.patch",
+    "patches/python/0003-libmpdec-32-bit-ARM-in-a-universal-build.patch",
+    "patches/python/0004-json-one-object-for-each-string-and-number-of-a-docu.patch",
+]
+
+[assimp]
+url = "https://github.com/assimp/assimp/archive/refs/tags/v5.4.3.tar.gz"
+sha256 = "66dfbaee288f2bc43172440a55d0235dfc7bf885dda6435c038e8000e79582cb"
+strip = 1
+patches = [
+    "patches/assimp/0001-renpy-build-assimp.diff.patch",
+    "patches/assimp/0002-rapidjson-no-thread-local-storage-before-iOS-9.patch",
+]
+
+[openssl]
+url = "https://github.com/openssl/openssl/releases/download/openssl-3.3.2/openssl-3.3.2.tar.gz"
+sha256 = "2e8a40b01979afe8be0bbfb3de5dc1c6709fedb46d6c89c10da114ab5fc3d281"
+strip = 1
+
+[libffi]
+url = "https://github.com/libffi/libffi/releases/download/v3.4.8/libffi-3.4.8.tar.gz"
+sha256 = "bc9842a18898bfacb0ed1252c4febcc7e78fa139fd27fdc7a3e30d9d9356119b"
+strip = 1
+
+[xz]
+url = "https://github.com/tukaani-project/xz/releases/download/v5.4.2/xz-5.4.2.tar.gz"
+sha256 = "87947679abcf77cc509d8d1b474218fd16b72281e2797360e909deaee1ac9d05"
+strip = 1
+
+[sqlite]
+url = "https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip"
+sha256 = "77823cb110929c2bcb0f5d48e4833b5c59a8a6e40cdea3936b99e199dbbe5784"
+strip = 1
+
+[certifi]
+url = "https://files.pythonhosted.org/packages/source/c/certifi/certifi-2024.12.14.tar.gz"
+sha256 = "b650d30f370c2b724812bee08008be0c4163b163ddaec3f2546c1caf65f191db"
+strip = 1
+
+[six]
+url = "https://files.pythonhosted.org/packages/94/e7/b2c673351809dca68a0e064b6af791aa332cf192da575fd474ed7d6f16a2/six-1.17.0.tar.gz"
+sha256 = "ff70335d468e7eb6ec65b95b99d3a2836546063f63acc5171de367e834932a81"
+strip = 1

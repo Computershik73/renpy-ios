@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 03:29:12 +0400
+Subject: [PATCH] iOS video stats without a decoder context; the low-memory
+ warning gives memory back
+
+The stats read the frame size from the VP9 decoder's context, which a
+movie played from its H.264 copy has freed: the app crashed two seconds
+into Umineko's opening. The size comes with the frame now.
+
+On LOWMEMORY, Python collects its garbage and (iOS) malloc gives the
+pages of freed memory back (_renpy_ios.release_memory).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/core.py | 13 ++++++++++++-
+ src/ffmedia.c         | 20 ++++++++++++++------
+ 2 files changed, 26 insertions(+), 7 deletions(-)
+
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index d5aa3dde7..16835867f 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1408,7 +1408,18 @@ class Interface:
+             if loader is not None:
+                 loader.cleanup(True)
+ 
+-        renpy.display.log.write("Low memory: %d MB of images not on the screen freed." % (freed >> 20))
++        # What was freed, and Python's garbage, back to the system: the
++        # allocator keeps freed pages for later otherwise, as it does after a
++        # game has parsed a big file.
++        import gc
++        gc.collect()
++
++        released = 0
++        if renpy.ios_shell:
++            import _renpy_ios  # type: ignore
++            released = _renpy_ios.release_memory()
++
++        renpy.display.log.write("Low memory: %d MB of images not on the screen freed, %d MB given back." % (freed >> 20, released >> 20))
+ 
+     def gl_paused(self):
+         """
+diff --git a/src/ffmedia.c b/src/ffmedia.c
+index e0c09c322..a73aa8877 100644
+--- a/src/ffmedia.c
++++ b/src/ffmedia.c
+@@ -1079,7 +1079,7 @@ static enum AVPixelFormat get_pixel_format(SDL_Surface *surf) {
+ #if defined(__RENPY_IOS__)
+ /* For the log: frames decoded, the time spent on them, the threads and the
+  * level of effort, every two seconds of decoding. */
+-static void ios_video_stats(MediaState *ms, double spent) {
++static void ios_video_stats(MediaState *ms, double spent, int width, int height) {
+ 	double now = (double) SDL_GetTicksNS() / 1e9;
+ 
+ 	ms->ios_frames += 1;
+@@ -1094,9 +1094,16 @@ static void ios_video_stats(MediaState *ms, double spent) {
+ 		return;
+ 	}
+ 
+-	SDL_Log("video: %d frames in %.1f s, %.1f ms of decoding each; %dx%d, %d threads, effort %d",
+-		ms->ios_frames, now - ms->ios_stats_start, 1000.0 * ms->ios_decode_time / ms->ios_frames,
+-		ms->video_context->width, ms->video_context->height, ms->video_context->thread_count, w10m_video_effort);
++	/* A movie from its H.264 copy has no decoder context of its own. */
++	if (ms->ios_hw) {
++		SDL_Log("video: %d frames in %.1f s, %.1f ms of decoding each; %dx%d, by the hardware",
++			ms->ios_frames, now - ms->ios_stats_start, 1000.0 * ms->ios_decode_time / ms->ios_frames,
++			width, height);
++	} else {
++		SDL_Log("video: %d frames in %.1f s, %.1f ms of decoding each; %dx%d, %d threads, effort %d",
++			ms->ios_frames, now - ms->ios_stats_start, 1000.0 * ms->ios_decode_time / ms->ios_frames,
++			width, height, ms->video_context ? ms->video_context->thread_count : 0, w10m_video_effort);
++	}
+ 
+ 	ms->ios_frames = 0;
+ 	ms->ios_decode_time = 0.0;
+@@ -1144,7 +1151,8 @@ static SurfaceQueueEntry *decode_video_frame(MediaState *ms) {
+ 	double pts = ms->video_decode_frame->best_effort_timestamp * av_q2d(ms->ctx->streams[ms->video_stream]->time_base);
+ 
+ #if defined(__RENPY_IOS__)
+-	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - ios_started);
++	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - ios_started,
++		ms->video_decode_frame->width, ms->video_decode_frame->height);
+ #endif
+ 
+ 	if (pts < ms->skip) {
+@@ -1347,7 +1355,7 @@ static SurfaceQueueEntry *ios_hw_video_frame(MediaState *ms) {
+ 	rv->yuv_bt709 = ms->ios_hw_bt709;
+ 	rv->pts = pts;
+ 
+-	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - started);
++	ios_video_stats(ms, (double) SDL_GetTicksNS() / 1e9 - started, width, height);
+ 	return rv;
+ }
+ 

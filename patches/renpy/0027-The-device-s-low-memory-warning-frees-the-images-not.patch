@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 01:35:37 +0400
+Subject: [PATCH] The device's low-memory warning frees the images not on the
+ screen
+
+SDL passes iOS's (and Android's) memory warning on as LOWMEMORY, and
+Ren'Py let it go by. A device warns before it ends the app with the most
+memory, which is Ren'Py: Umineko on an iPad 2 had warnings every few
+seconds. Now, once in three seconds at most, the image cache drops what
+the current tick didn't use (Cache.free_unused) and the texture loader
+frees its pooled render-to-texture textures; what is shown stays, the
+rest is loaded again when needed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/core.py | 29 +++++++++++++++++++++++++++++
+ renpy/display/im.py   | 23 +++++++++++++++++++++++
+ 2 files changed, 52 insertions(+)
+
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 0ef4a9caa..d5aa3dde7 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -1388,6 +1388,28 @@ class Interface:
+             android.init()
+             pygame.event.get()
+ 
++    last_low_memory = 0.0
++
++    def low_memory(self):
++        """
++        Frees what can be loaded again, once in a few seconds at most:
++        the warnings come in bursts.
++        """
++
++        now = get_time()
++        if now - self.last_low_memory < 3.0:
++            return
++        self.last_low_memory = now
++
++        freed = renpy.display.im.cache.free_unused()
++
++        if renpy.display.draw is not None and not self.gl_paused():
++            loader = getattr(renpy.display.draw, "texture_loader", None)
++            if loader is not None:
++                loader.cleanup(True)
++
++        renpy.display.log.write("Low memory: %d MB of images not on the screen freed." % (freed >> 20))
++
+     def gl_paused(self):
+         """
+         iOS: whether the app is off the screen, where a frame drawn with
+@@ -3506,6 +3528,13 @@ class Interface:
+                     self.quit_event()
+                     continue
+ 
++                # The device is short of memory (iOS warns before it ends the
++                # app that has most, which is usually Ren'Py): the images not
++                # on the screen go, and the textures kept for drawing into.
++                if ev.type == pygame.LOWMEMORY:
++                    self.low_memory()
++                    continue
++
+                 # Ignore KEY-events while text is being edited (usually with an IME).
+                 if ev.type == pygame.TEXTEDITING:
+                     if ev.text:
+diff --git a/renpy/display/im.py b/renpy/display/im.py
+index e2d0eb7fe..bad0f20cd 100644
+--- a/renpy/display/im.py
++++ b/renpy/display/im.py
+@@ -213,6 +213,29 @@ class Cache:
+ 
+             self.added.clear()
+ 
++    def free_unused(self) -> int:
++        """
++        Removes the images not used in the current tick -- not on the screen
++        now --, and returns how many bytes of their pixels went. For the
++        device's low-memory warning: what is shown stays, the rest is loaded
++        again when it is needed.
++        """
++
++        freed = 0
++
++        with self.lock:
++            cache_values = list(self.cache.values())
++
++        for ce in cache_values:
++            if ce.time != self.time:
++                freed += ce.size() * 4
++                self.kill(ce)
++
++        with self.lock:
++            self.preloads.clear()
++
++        return freed
++
+     def clear_variable_size(self):
+         """
+         Clears out cache entries that are variable size.

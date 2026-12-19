@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Fri, 18 Dec 2026 01:50:56 +0400
+Subject: [PATCH] iOS (renpy-ios): self-voicing through the shell
+
+AppleTTS speaks through pyobjus, which renpy-ios has not. IosShellTTS asks
+the shell's _renpy_ios module, which drives AVSpeechSynthesizer the same
+way: the voices, their volume and rate, stopping. iOS 7 and later; before
+it, there is no speech synthesis, and no self-voicing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/display/tts.py | 47 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/renpy/display/tts.py b/renpy/display/tts.py
+index d2dd251a7..8d7e3feca 100644
+--- a/renpy/display/tts.py
++++ b/renpy/display/tts.py
+@@ -520,6 +520,50 @@ class AndroidTTS(object):
+         return list(sorted(k for k in self.voices.keys() if ": " in k))
+ 
+ 
++class IosShellTTS(object):
++    """
++    iOS through renpy-ios's shell: AVSpeechSynthesizer, as AppleTTS uses it
++    through pyobjus, which this port has not. iOS 7 and later.
++    """
++
++    def __init__(self):
++        import _renpy_ios  # type: ignore
++
++        if not _renpy_ios.tts_available():
++            raise Exception("This iOS has no speech synthesis (it came with iOS 7).")
++
++        self.ios = _renpy_ios
++        self.voices: dict[str, str] = {}
++
++        for language, name, identifier in _renpy_ios.tts_voices():
++            self.voices["{}: {}".format(language, name)] = identifier
++
++    def is_speaking(self):
++        return self.ios.tts_speaking()
++
++    def speak(self, s):
++        voice, s = get_voice(s)
++
++        amplitude = renpy.game.preferences.get_mixer("voice")
++        speed = renpy.game.preferences.tts_speed
++        rate = min(1.0, 0.5 + (speed - 1.0) / 4.0)
++
++        identifier = ""
++        if voice is not None:
++            identifier = self.voices.get(voice, voice)
++            # A voice spelled "lang: name" that isn't one: its language.
++            if identifier == voice and ": " in voice:
++                identifier = voice.split(": ", 1)[0]
++
++        self.ios.tts_speak(s, identifier, float(amplitude), float(rate))
++
++    def stop(self):
++        self.ios.tts_stop()
++
++    def get_tts_voices(self):
++        return list(self.voices.keys())
++
++
+ class AppleTTS(object):
+     def __init__(self):
+         from pyobjus import autoclass, objc_str  # type: ignore
+@@ -1237,6 +1281,9 @@ def init():
+             if getattr(renpy, "android", False):
+                 platform_tts = AndroidTTS()
+ 
++            elif getattr(renpy, "ios_shell", False):
++                platform_tts = IosShellTTS()
++
+             elif getattr(renpy, "ios", False) or getattr(renpy, "macintosh", False):
+                 platform_tts = AppleTTS()
+ 

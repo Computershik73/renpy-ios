@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 19:48:56 +0400
+Subject: [PATCH] CoreAudio: the audio session of iOS 5 and 6
+
+AVAudioSession's category options, interruption notification and
+preferred sample rate came with iOS 6, setCategory:mode:options: with
+iOS 10. Before them: setCategory:, mixing through the C audio session's
+OverrideCategoryMixWithOthers, interruptions through the session's
+delegate, and the hardware sample rate. The options and error codes are
+used by value, as some names postdate the SDK.
+---
+ src/audio/coreaudio/SDL_coreaudio.m | 126 +++++++++++++++++++++++-----
+ 1 file changed, 105 insertions(+), 21 deletions(-)
+
+diff --git a/src/audio/coreaudio/SDL_coreaudio.m b/src/audio/coreaudio/SDL_coreaudio.m
+index dda5f57..08b3c34 100644
+--- a/src/audio/coreaudio/SDL_coreaudio.m
++++ b/src/audio/coreaudio/SDL_coreaudio.m
+@@ -339,6 +339,27 @@ static void ResumeAudioDevices(void)
+     (void) SDL_FindPhysicalAudioDeviceByCallback(ResumeOneAudioDevice, NULL);
+ }
+ 
++#ifndef MACOSX_COREAUDIO
++/* AVAudioSession's options and error codes, by value: their names came with
++   iOS 6 and 7, and some with SDKs after 9.3, but the values are the same on
++   every system that knows them. */
++enum
++{
++    SDL_AVAudioSessionCategoryOptionMixWithOthers = 0x1,
++    SDL_AVAudioSessionCategoryOptionDuckOthers = 0x2,
++    SDL_AVAudioSessionCategoryOptionAllowBluetooth = 0x4,
++    SDL_AVAudioSessionCategoryOptionDefaultToSpeaker = 0x8,
++    SDL_AVAudioSessionCategoryOptionAllowBluetoothA2DP = 0x20,
++    SDL_AVAudioSessionCategoryOptionAllowAirPlay = 0x40,
++    SDL_AVAudioSessionErrorCodeResourceNotAvailable = 0x21726573, // '!res'
++};
++
++static bool SDL_AudioSessionHasIOS6(void)
++{
++    return [[AVAudioSession sharedInstance] respondsToSelector:@selector(categoryOptions)];
++}
++#endif
++
+ static void InterruptionBegin(SDL_AudioDevice *device)
+ {
+     if (device != NULL && device->hidden != NULL && device->hidden->audioQueue != NULL) {
+@@ -349,7 +370,7 @@ static void InterruptionBegin(SDL_AudioDevice *device)
+ 
+ static void InterruptionEnd(SDL_AudioDevice *device)
+ {
+-    if (device != NULL && device->hidden != NULL && device->hidden->audioQueue != NULL && device->hidden->interrupted && AudioQueueStart(device->hidden->audioQueue, NULL) == AVAudioSessionErrorCodeNone) {
++    if (device != NULL && device->hidden != NULL && device->hidden->audioQueue != NULL && device->hidden->interrupted && AudioQueueStart(device->hidden->audioQueue, NULL) == noErr) {
+         device->hidden->interrupted = false;
+     }
+ }
+@@ -362,10 +383,10 @@ static void InterruptionEnd(SDL_AudioDevice *device)
+ 
+ @implementation SDLInterruptionListener
+ 
+-- (void)audioSessionInterruption:(NSNotification *)note
++- (void)audioSessionInterruption:(NSNotification *)note API_AVAILABLE(ios(6.0))
+ {
+     @synchronized(self) {
+-        NSNumber *type = note.userInfo[AVAudioSessionInterruptionTypeKey];
++        NSNumber *type = [note.userInfo objectForKey:AVAudioSessionInterruptionTypeKey];
+         if (type && (type.unsignedIntegerValue == AVAudioSessionInterruptionTypeBegan)) {
+             InterruptionBegin(self.device);
+         } else {
+@@ -381,6 +402,21 @@ static void InterruptionEnd(SDL_AudioDevice *device)
+     }
+ }
+ 
++// iOS 5 tells the session's delegate instead of posting a notification.
++- (void)beginInterruption
++{
++    @synchronized(self) {
++        InterruptionBegin(self.device);
++    }
++}
++
++- (void)endInterruption
++{
++    @synchronized(self) {
++        InterruptionEnd(self.device);
++    }
++}
++
+ @end
+ 
+ typedef struct
+@@ -410,7 +446,7 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+ 
+         NSString *category = AVAudioSessionCategoryPlayback;
+         NSString *mode = AVAudioSessionModeDefault;
+-        NSUInteger options = AVAudioSessionCategoryOptionMixWithOthers;
++        NSUInteger options = SDL_AVAudioSessionCategoryOptionMixWithOthers;
+         NSError *err = nil;
+         const char *hint;
+ 
+@@ -425,11 +461,11 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+                 category = AVAudioSessionCategoryAmbient;
+             } else if (SDL_strcasecmp(hint, "AVAudioSessionCategorySoloAmbient") == 0) {
+                 category = AVAudioSessionCategorySoloAmbient;
+-                options &= ~AVAudioSessionCategoryOptionMixWithOthers;
++                options &= ~SDL_AVAudioSessionCategoryOptionMixWithOthers;
+             } else if (SDL_strcasecmp(hint, "AVAudioSessionCategoryPlayback") == 0 ||
+                        SDL_strcasecmp(hint, "playback") == 0) {
+                 category = AVAudioSessionCategoryPlayback;
+-                options &= ~AVAudioSessionCategoryOptionMixWithOthers;
++                options &= ~SDL_AVAudioSessionCategoryOptionMixWithOthers;
+             } else if (SDL_strcasecmp(hint, "AVAudioSessionCategoryPlayAndRecord") == 0 ||
+                        SDL_strcasecmp(hint, "playandrecord") == 0) {
+                 if (allow_playandrecord) {
+@@ -449,7 +485,7 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+ 
+         #ifndef SDL_PLATFORM_TVOS
+         if (category == AVAudioSessionCategoryPlayAndRecord) {
+-            options |= AVAudioSessionCategoryOptionDefaultToSpeaker;
++            options |= SDL_AVAudioSessionCategoryOptionDefaultToSpeaker;
+         }
+         #endif
+         if (category == AVAudioSessionCategoryRecord ||
+@@ -460,21 +496,47 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+             options |= 0x4; // AVAudioSessionCategoryOptionAllowBluetooth;
+         }
+         if (category == AVAudioSessionCategoryPlayAndRecord) {
+-            options |= AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+-                       AVAudioSessionCategoryOptionAllowAirPlay;
++            options |= SDL_AVAudioSessionCategoryOptionAllowBluetoothA2DP |
++                       SDL_AVAudioSessionCategoryOptionAllowAirPlay;
+         }
+         if (category == AVAudioSessionCategoryPlayback ||
+             category == AVAudioSessionCategoryPlayAndRecord) {
+-            options |= AVAudioSessionCategoryOptionDuckOthers;
++            options |= SDL_AVAudioSessionCategoryOptionDuckOthers;
+         }
+ 
+-        if (![session.category isEqualToString:category] || session.categoryOptions != options) {
++        /* The options are iOS 6's; iOS 5 has the category, and mixing with
++           other apps as a property of the C audio session. */
++        const bool ios6 = SDL_AudioSessionHasIOS6();
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++        const NSUInteger current_options = ios6 ? session.categoryOptions : (NSUInteger)-1;
++#pragma clang diagnostic pop
++        if (![session.category isEqualToString:category] || current_options != options) {
+             // Stop the current session so we don't interrupt other application audio
+             PauseAudioDevices();
+             [session setActive:NO error:nil];
+             session_active = false;
+ 
+-            if (![session setCategory:category mode:mode options:options error:&err]) {
++            bool ok;
++#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 100000
++            if (@available(iOS 10.0, tvOS 10.0, *)) {
++                ok = [session setCategory:category mode:mode options:options error:&err];
++            } else
++#endif
++            if (ios6) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++                ok = [session setCategory:category withOptions:options error:&err] &&
++                     [session setMode:mode error:&err];
++#pragma clang diagnostic pop
++            } else {
++                ok = [session setCategory:category error:&err];
++                if (ok) {
++                    UInt32 mix = (options & SDL_AVAudioSessionCategoryOptionMixWithOthers) ? 1 : 0;
++                    AudioSessionSetProperty(kAudioSessionProperty_OverrideCategoryMixWithOthers, sizeof(mix), &mix);
++                }
++            }
++            if (!ok) {
+                 NSString *desc = err.description;
+                 SDL_SetError("Could not set Audio Session category: %s", desc.UTF8String);
+                 return false;
+@@ -483,7 +545,7 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+ 
+         if ((data.playback || data.recording) && !session_active) {
+             if (![session setActive:YES error:&err]) {
+-                if ([err code] == AVAudioSessionErrorCodeResourceNotAvailable &&
++                if ([err code] == SDL_AVAudioSessionErrorCodeResourceNotAvailable &&
+                     category == AVAudioSessionCategoryPlayAndRecord) {
+                     if (UpdateAudioSession(device, open, false)) {
+                         return true;
+@@ -507,10 +569,17 @@ static bool UpdateAudioSession(SDL_AudioDevice *device, bool open, bool allow_pl
+             SDLInterruptionListener *listener = [SDLInterruptionListener new];
+             listener.device = device;
+ 
+-            [center addObserver:listener
+-                       selector:@selector(audioSessionInterruption:)
+-                           name:AVAudioSessionInterruptionNotification
+-                         object:session];
++            if (SDL_AudioSessionHasIOS6()) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++                [center addObserver:listener
++                           selector:@selector(audioSessionInterruption:)
++                               name:AVAudioSessionInterruptionNotification
++                             object:session];
++#pragma clang diagnostic pop
++            } else {
++                session.delegate = (id<AVAudioSessionDelegate>)listener;
++            }
+ 
+             /* An interruption end notification is not guaranteed to be sent if
+              we were previously interrupted... resuming if needed when the app
+@@ -766,10 +835,13 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
+         layout.mChannelLayoutTag = kAudioChannelLayoutTag_DVD_12;
+         break;
+     case 7:
++#if !defined(SDL_PLATFORM_IOS) || __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+         if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
+             // L R C LFE Cs Ls Rs
+             layout.mChannelLayoutTag = kAudioChannelLayoutTag_WAVE_6_1;
+-        } else {
++        } else
++#endif
++        {
+             // L R C LFE Ls Rs Cs
+             layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_6_1_A;
+ 
+@@ -784,10 +856,13 @@ static bool PrepareAudioQueue(SDL_AudioDevice *device)
+         }
+         break;
+     case 8:
++#if !defined(SDL_PLATFORM_IOS) || __IPHONE_OS_VERSION_MAX_ALLOWED >= 130000
+         if (@available(macOS 10.15, iOS 13.0, tvOS 13.0, *)) {
+             // L R C LFE Rls Rrs Ls Rs
+             layout.mChannelLayoutTag = kAudioChannelLayoutTag_WAVE_7_1;
+-        } else {
++        } else
++#endif
++        {
+             // L R C LFE Ls Rs Rls Rrs
+             layout.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_7_1_C;
+ 
+@@ -906,8 +981,17 @@ static bool COREAUDIO_OpenDevice(SDL_AudioDevice *device)
+     // Stop CoreAudio from doing expensive audio rate conversion
+     @autoreleasepool {
+         AVAudioSession *session = [AVAudioSession sharedInstance];
+-        [session setPreferredSampleRate:device->spec.freq error:nil];
+-        device->spec.freq = (int)session.sampleRate;
++        if (SDL_AudioSessionHasIOS6()) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++            [session setPreferredSampleRate:device->spec.freq error:nil];
++            device->spec.freq = (int)session.sampleRate;
++#pragma clang diagnostic pop
++        } else {
++            // iOS 5's names for the same.
++            [session setPreferredHardwareSampleRate:device->spec.freq error:nil];
++            device->spec.freq = (int)session.currentHardwareSampleRate;
++        }
+         #ifdef SDL_PLATFORM_TVOS
+         if (device->recording) {
+             [session setPreferredInputNumberOfChannels:device->spec.channels error:nil];

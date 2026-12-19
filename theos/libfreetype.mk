@@ -1,0 +1,51 @@
+# FreeType 2.13.3 as renpy-build configures it: zlib, libpng (colour bitmap
+# fonts), Brotli (WOFF2) and the OpenType validator Ren'Py's GSUB code uses.
+
+LIBRARY_NAME += libfreetype
+libfreetype_LINKAGE_TYPE = static
+libfreetype_INSTALL = 0
+libfreetype_USE_MODULES = 0
+libfreetype_CFLAGS = $(SLICE_CFLAGS) -O2 -DFT2_BUILD_LIBRARY '-DFT_CONFIG_MODULES_H=<ftmodule-renpy.h>' -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_OPTION_USE_PNG -DFT_CONFIG_OPTION_USE_BROTLI -Iconfig/freetype -I$(SRC_freetype)/include -I$(SRC_zlib) -I$(SRC_libpng) -Ibuild/gen/libpng -I$(SRC_brotli)/c/include
+libfreetype_FILES =
+libfreetype_FILES += $(SRC_freetype)/src/autofit/autofit.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftbase.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftbbox.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftbdf.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftbitmap.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftcid.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftfstype.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftgasp.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftglyph.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftgxval.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftinit.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftmm.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftotval.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftpatent.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftpfr.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftstroke.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftsynth.c
+libfreetype_FILES += $(SRC_freetype)/src/base/fttype1.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftwinfnt.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftsystem.c
+libfreetype_FILES += $(SRC_freetype)/src/base/ftdebug.c
+libfreetype_FILES += $(SRC_freetype)/src/bdf/bdf.c
+libfreetype_FILES += $(SRC_freetype)/src/cache/ftcache.c
+libfreetype_FILES += $(SRC_freetype)/src/cff/cff.c
+libfreetype_FILES += $(SRC_freetype)/src/cid/type1cid.c
+libfreetype_FILES += $(SRC_freetype)/src/gzip/ftgzip.c
+libfreetype_FILES += $(SRC_freetype)/src/lzw/ftlzw.c
+libfreetype_FILES += $(SRC_freetype)/src/pcf/pcf.c
+libfreetype_FILES += $(SRC_freetype)/src/pfr/pfr.c
+libfreetype_FILES += $(SRC_freetype)/src/psaux/psaux.c
+libfreetype_FILES += $(SRC_freetype)/src/pshinter/pshinter.c
+libfreetype_FILES += $(SRC_freetype)/src/psnames/psmodule.c
+libfreetype_FILES += $(SRC_freetype)/src/raster/raster.c
+libfreetype_FILES += $(SRC_freetype)/src/sfnt/sfnt.c
+libfreetype_FILES += $(SRC_freetype)/src/smooth/smooth.c
+libfreetype_FILES += $(SRC_freetype)/src/sdf/sdf.c
+libfreetype_FILES += $(SRC_freetype)/src/svg/svg.c
+libfreetype_FILES += $(SRC_freetype)/src/truetype/truetype.c
+libfreetype_FILES += $(SRC_freetype)/src/type1/type1.c
+libfreetype_FILES += $(SRC_freetype)/src/type42/type42.c
+libfreetype_FILES += $(SRC_freetype)/src/winfonts/winfnt.c
+libfreetype_FILES += $(SRC_freetype)/src/otvalid/otvalid.c

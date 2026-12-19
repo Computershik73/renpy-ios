@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Thu, 17 Dec 2026 20:13:22 +0400
+Subject: [PATCH] Joysticks: the Apple MFi driver only where it is built
+ (SDL_JOYSTICK_MFI)
+
+SDL_joystick.c listed it on every Apple platform, while its source is
+built only with GameController.framework, which iOS has from 7 on. A
+build without it (iOS 5 and 6) has no such driver to list.
+---
+ src/joystick/SDL_joystick.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/joystick/SDL_joystick.c b/src/joystick/SDL_joystick.c
+index 60c9743..87c1503 100644
+--- a/src/joystick/SDL_joystick.c
++++ b/src/joystick/SDL_joystick.c
+@@ -76,7 +76,7 @@ static SDL_JoystickDriver *SDL_joystick_drivers[] = {
+ #ifdef SDL_JOYSTICK_IOKIT
+     &SDL_DARWIN_JoystickDriver,
+ #endif
+-#if (defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)) && !defined(SDL_JOYSTICK_DISABLED)
++#if (defined(SDL_PLATFORM_MACOS) || defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_TVOS)) && !defined(SDL_JOYSTICK_DISABLED) && defined(SDL_JOYSTICK_MFI)
+     &SDL_IOS_JoystickDriver,
+ #endif
+ #ifdef SDL_JOYSTICK_ANDROID

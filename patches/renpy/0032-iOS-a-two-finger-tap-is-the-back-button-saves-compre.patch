@@ -1,0 +1,169 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sat, 19 Dec 2026 04:11:49 +0400
+Subject: [PATCH] iOS: a two-finger tap is the back button; saves compressed at
+ level 1
+
+A game may take swipes for itself: Umineko replaces Ren'Py's gesture
+recognizer and ignores swipes in its menus, which close with escape, a
+right click or Android's back button -- and on an iPad could not be
+closed at all. Finger events now reach Ren'Py on iOS
+(Interface.ios_finger): two fingers down at once and up again within
+half a second, hardly moved, are the back button (00ios's _ios_back: a
+game's menu opens, a menu closes, the main menu goes to the launcher),
+and the first finger's click goes with them. Gestures are logged.
+
+00ios sets config.save_compress_level to 1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/common/00ios.rpy | 22 +++++++++++++
+ renpy/display/core.py  | 72 ++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 94 insertions(+)
+
+diff --git a/renpy/common/00ios.rpy b/renpy/common/00ios.rpy
+index 2c41f4412..fe0ac026b 100644
+--- a/renpy/common/00ios.rpy
++++ b/renpy/common/00ios.rpy
+@@ -28,6 +28,10 @@
+ #                        at the main menu: leaves the game, for the app's
+ #                        launcher (and the launcher for nothing: an iOS app
+ #                        does not quit itself)
++#   a two-finger tap     the back button, anywhere: what a swipe up does in
++#                        the game, a swipe down in a menu or the main menu --
++#                        also in a game that takes swipes for itself
++#                        (Umineko: its menu has no button to close it)
+ #
+ # A swipe is a stroke a fifth of the screen's width long
+ # (config.gesture_stroke_size).
+@@ -47,8 +51,20 @@ init -1099 python:
+ 
+             return bool(renpy.get_screen("main_menu") or renpy.get_screen("ios_launcher") or not renpy.get_screen("menu"))
+ 
++        def _ios_back():
++            """The back button: a two-finger tap (core.Interface.ios_finger)."""
++
++            if _ios_at_main_menu():
++                if renpy.get_screen("ios_launcher"):
++                    return
++                renpy.quit()
++
++            renpy.queue_event("game_menu")
++
+         def _ios_dispatch_gesture(gesture):
+ 
++            renpy.display.log.write("Gesture %r (main menu %r, menu %r)", gesture, main_menu, renpy.context()._menu)
++
+             if gesture == "n":
+                 # Only in the game itself: in a menu it would close the menu
+                 # whenever a list is scrolled up, and the main menu has none.
+@@ -107,6 +123,12 @@ init -1099 python:
+         # least the game's and the screen's size anyway (a texture's border
+         # more), so that is all it is here; a bigger picture is loaded in
+         # tiles.
++        # Saves compressed quickly: a big game's rollback log is megabytes
++        # (Umineko's 8), which zlib's default level took 4 seconds of an
++        # iPad 2 over, for a file a third smaller than level 1's.
++        if config.save_compress_level is None:
++            config.save_compress_level = 1
++
+         # The screen stays on while a game is on it, as Ren'Py's wakelock
+         # keeps it on Android: a story is read, and a movie watched, without
+         # a touch. (SDL lets the screen lock unless told not to.)
+diff --git a/renpy/display/core.py b/renpy/display/core.py
+index 98a6aa488..bdd2c0502 100644
+--- a/renpy/display/core.py
++++ b/renpy/display/core.py
+@@ -137,6 +137,11 @@ enabled_events: set[int] = {
+     EVENTNAME,
+ }
+ 
++# iOS: the fingers, for the two-finger tap that is the back button there
++# (Interface.ios_finger).
++if renpy.ios_shell:
++    enabled_events |= {pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERCANCELED}
++
+ input_events: set[int] = {
+     pygame.KEYDOWN,
+     pygame.KEYUP,
+@@ -1390,6 +1395,62 @@ class Interface:
+ 
+     last_low_memory = 0.0
+ 
++    # iOS: the fingers down now (id -> (x, y) where each went down), whether
++    # two were down at once, since when, and until when the first finger's
++    # click is let go.
++    ios_fingers = None
++    ios_fingers_multi = False
++    ios_fingers_started = 0.0
++    ios_fingers_moved = False
++    ios_swallow_until = 0.0
++
++    def ios_finger(self, ev):
++        """
++        Two fingers down at once and up again, within half a second and
++        hardly moved, are iOS's back button: as escape on a PC and the back
++        button on Android -- a game's menu opens, a menu closes, the main
++        menu goes back to the launcher (00ios.rpy's _ios_back). A game that
++        takes swipes for itself (its own recognizer) can't take this.
++        """
++
++        if self.ios_fingers is None:
++            self.ios_fingers = { }
++
++        fingers = self.ios_fingers
++        now = get_time()
++
++        if ev.type == pygame.FINGERDOWN:
++            if not fingers:
++                self.ios_fingers_multi = False
++                self.ios_fingers_moved = False
++            fingers[ev.finger_id] = (ev.x, ev.y)
++            if len(fingers) == 2 and not self.ios_fingers_multi:
++                self.ios_fingers_multi = True
++                self.ios_fingers_started = now
++            return
++
++        start = fingers.pop(ev.finger_id, None)
++
++        if start is not None and (abs(ev.x - start[0]) > 0.04 or abs(ev.y - start[1]) > 0.04):
++            self.ios_fingers_moved = True
++
++        if fingers or not self.ios_fingers_multi:
++            return
++
++        # The last finger is up, after two were down.
++        self.ios_fingers_multi = False
++        self.ios_swallow_until = now + 0.3
++
++        if ev.type == pygame.FINGERCANCELED or self.ios_fingers_moved or now - self.ios_fingers_started > 0.5:
++            return
++
++        renpy.display.log.write("Two-finger tap: back.")
++        back = getattr(renpy.store, "_ios_back", None)
++        if back is not None:
++            back()
++        else:
++            renpy.exports.queue_event("game_menu")
++
+     def low_memory(self):
+         """
+         Frees what can be loaded again, once in a few seconds at most:
+@@ -3541,6 +3602,17 @@ class Interface:
+                     self.quit_event()
+                     continue
+ 
++                # iOS: a two-finger tap is the back button, whatever the game
++                # does with swipes; the first finger's click goes with it.
++                if renpy.ios_shell:
++                    if ev.type in (pygame.FINGERDOWN, pygame.FINGERUP, pygame.FINGERCANCELED):
++                        self.ios_finger(ev)
++                        continue
++
++                    if ev.type == pygame.MOUSEBUTTONUP and (self.ios_fingers_multi or get_time() < self.ios_swallow_until):
++                        self.ios_swallow_until = 0.0
++                        continue
++
+                 # The device is short of memory (iOS warns before it ends the
+                 # app that has most, which is usually Ren'Py): the images not
+                 # on the screen go, and the textures kept for drawing into.

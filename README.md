@@ -18,7 +18,9 @@ that game. Leaving the game brings you back to the launcher.
 
 Status (2026-12-20): runs on an iPad 2 with iOS 6.1.3 (armv7): the launcher, The Question and
 the Tutorial, touch, a swipe back to the launcher, and switching games, on OpenGL ES 2 at the
-full 1024x768 screen. The arm64 slice builds and passes its checks, but has not run yet. The app
+full 1024x768 screen. Release 8.7.0.45 also runs on an iPhone 4 with iOS 7.1.2 (PowerVR SGX
+535, the Retina screen's 960x640): the launcher, The Question, the gestures, leaving the app and
+coming back. The arm64 slice builds and passes its checks, but has not run yet. The app
 is landscape only: visual novels are wide, and a portrait game is letterboxed.
 
 The [Umineko fan port](https://t.me/innocence_translations/789) works too: its opening plays at
@@ -223,7 +225,7 @@ changing one:
 
 ## Limitations
 
-- Run only on an iPad 2 (iOS 6.1.3) so far; no 64-bit device yet.
+- Run only on an iPad 2 (iOS 6.1.3) and an iPhone 4 (iOS 7.1.2) so far; no 64-bit device yet.
 - Movies inside .rpa archives, and H.264 movies (no H.264 decoder in this ffmpeg), get no
   hardware copy.
 - Ren'Py draws over the whole screen, and knows nothing of the notch and the home indicator of

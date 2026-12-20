@@ -202,6 +202,13 @@ RenPy_RESOURCE_DIRS = build/stage/RenPy.app build/art/icons build/art/launch
 include $(THEOS_MAKE_PATH)/library.mk
 include $(THEOS_MAKE_PATH)/application.mk
 
+# Theos relinks a slice's executable when its own objects change, not the
+# libraries named in its LDFLAGS: a change in Ren'Py's Cython modules or in
+# Python left the app as it was.
+ifneq ($(THEOS_CURRENT_ARCH),)
+$(THEOS_OBJ_DIR)/RenPy.app/RenPy: $(filter %.a,$(RenPy_LDFLAGS))
+endif
+
 # Files on /mnt/c all look executable to Linux: the package's tree is 644
 # and 755, its executable and postinst 755.
 after-stage::

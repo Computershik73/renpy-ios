@@ -1,0 +1,451 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 20 Dec 2026 04:19:20 +0400
+Subject: [PATCH] Text textures painted when drawn, and freed when not drawn
+ for a while
+
+A long list of text in a viewport, like a history screen, painted a texture
+for every line, and its outlines, as soon as it was laid out, off screen or
+not: Umineko's history of 300 lines took the iPad 2 from 218 to over 300 MB
+in a few seconds, and iOS killed the game.
+
+Where the renderer can (gl2), a text's textures are now painted from its
+glyphs when they're first drawn, so only what scrolls into view is painted.
+Those not drawn in the last frame are freed, least recently drawn first,
+past config.lazy_text_idle_bytes (16 MB), and all of them on a low-memory
+flush; one drawn again is painted again. A Render walked before is walked
+again after such a freeing, to load them, unless it draws its children
+through textures of its own. config.lazy_text_textures turns it off; text
+with displayables in it is painted at once, as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ renpy/config.py          |   8 +++
+ renpy/display/render.pxd |   4 ++
+ renpy/gl2/gl2draw.pyx    |  19 +++++++-
+ renpy/gl2/gl2texture.pxd |  15 ++++++
+ renpy/gl2/gl2texture.pyx | 100 +++++++++++++++++++++++++++++++++++++
+ renpy/gl2/gl2uniform.pyx |   4 ++
+ renpy/text/text.py       | 103 ++++++++++++++++++++++++++-------------
+ 7 files changed, 219 insertions(+), 34 deletions(-)
+
+diff --git a/renpy/config.py b/renpy/config.py
+index 3f22be146..03851a63c 100644
+--- a/renpy/config.py
++++ b/renpy/config.py
+@@ -1020,6 +1020,14 @@ scrollbar_child_size = True
+ # Should surfaces be cached?
+ cache_surfaces = False
+ 
++# If true, text textures are painted when they are first drawn, where the
++# renderer can do that, and the renderer may free those that haven't been
++# drawn for a while, to paint them again when they are.
++lazy_text_textures = True
++
++# The most bytes of such text textures kept loaded while not drawn.
++lazy_text_idle_bytes = 16 << 20
++
+ # Should we optimize textures by taking the bounding rect?
+ optimize_texture_bounds = True
+ 
+diff --git a/renpy/display/render.pxd b/renpy/display/render.pxd
+index 3d800731a..48d23de77 100644
+--- a/renpy/display/render.pxd
++++ b/renpy/display/render.pxd
+@@ -110,6 +110,10 @@ cdef class Render:
+     # loaded is false.
+     cdef public bint uses_depth
+ 
++    # The texture loader's lazy_epoch when GL2Draw.load_all_textures set
++    # loaded.
++    cdef public unsigned int load_epoch
++
+     # A flag that's used to enable debugging on a per-render basis.
+     cdef public bint debug
+ 
+diff --git a/renpy/gl2/gl2draw.pyx b/renpy/gl2/gl2draw.pyx
+index ad862a546..5cf3b3ed2 100644
+--- a/renpy/gl2/gl2draw.pyx
++++ b/renpy/gl2/gl2draw.pyx
+@@ -1460,6 +1460,15 @@ cdef class GL2Draw:
+ 
+         return self.texture_loader.load_surface(surf, properties)
+ 
++    def load_texture_lazy(self, size, painter, properties={}):
++        """
++        Returns a texture of `size`, loaded from the surface `painter` returns
++        when it's first drawn. It may be freed when it isn't drawn, and painted
++        again when it is.
++        """
++
++        return self.texture_loader.load_lazy(size, painter, properties)
++
+     def ready_one_texture(self):
+         """
+         Call from the main thread to make a single texture ready.
+@@ -1600,10 +1609,18 @@ cdef class GL2Draw:
+         cdef MatrixStack outer
+         cdef MatrixStack child_reverse
+ 
++        # Walked again after the loader unloaded textures from load_lazy, to
++        # load any of them it draws. Not a mesh that draws its children
++        # through textures rendered from them, which keep what was drawn.
+         if r.loaded:
+-            return
++            if r.load_epoch == self.texture_loader.lazy_epoch:
++                return
++
++            if r.mesh and any(isinstance(c[0], Render) for c in r.children):
++                return
+ 
+         r.loaded = True
++        r.load_epoch = self.texture_loader.lazy_epoch
+ 
+         # The stack for the coordinates of r, and the stack for the coordinates of its children.
+         outer = reverse
+diff --git a/renpy/gl2/gl2texture.pxd b/renpy/gl2/gl2texture.pxd
+index 78efb386a..5850d6061 100644
+--- a/renpy/gl2/gl2texture.pxd
++++ b/renpy/gl2/gl2texture.pxd
+@@ -51,6 +51,14 @@ cdef class TextureLoader:
+     # The queue of textures that need to be loaded.
+     cdef object texture_load_queue
+ 
++    # The loaded textures that paint themselves when drawn (from_painter),
++    # which cleanup may unload again.
++    cdef object lazy_loaded
++
++    # Incremented when cleanup unloads such textures: a Render walked by
++    # GL2Draw.load_all_textures before is walked again, to load them.
++    cdef public unsigned int lazy_epoch
++
+     # The maximum size of a texture.
+     cdef public GLint max_texture_width
+     cdef public GLint max_texture_height
+@@ -126,6 +134,13 @@ cdef class GLTexture(GL2Model):
+     # The texture loader associated with this texture.
+     cdef TextureLoader loader
+ 
++    # A function returning the surface this texture is loaded from, if it
++    # paints itself when it's first drawn, or None.
++    cdef public object painter
++
++    # The loader's cleanup_count when such a texture was last drawn.
++    cdef public unsigned long long last_used
++
+     cdef void set_number(GLTexture self, GLuint number)
+ 
+     # The width and height of the texture. (Which may be a different size
+diff --git a/renpy/gl2/gl2texture.pyx b/renpy/gl2/gl2texture.pyx
+index a7687e682..d54f642a5 100644
+--- a/renpy/gl2/gl2texture.pyx
++++ b/renpy/gl2/gl2texture.pyx
+@@ -169,6 +169,7 @@ cdef class TextureLoader:
+         self.rtt_pool_bytes = 0
+         self.rtt_flush_pending = False
+         self.texture_load_queue = weakref.WeakSet()
++        self.lazy_loaded = weakref.WeakSet()
+         self.draw = draw
+ 
+         glsl_version = draw.info.get("glsl_version", None) or 0
+@@ -231,6 +232,7 @@ cdef class TextureLoader:
+         self.rtt_free_list = [ ]
+         self.rtt_pool_bytes = 0
+         self.rtt_flush_pending = False
++        self.lazy_loaded = weakref.WeakSet()
+ 
+         self.dequeue_textures()
+ 
+@@ -366,6 +368,56 @@ cdef class TextureLoader:
+ 
+         return rv
+ 
++    def load_lazy(self, size, painter, properties):
++        """
++        Returns a texture of `size` that is loaded from the surface `painter`
++        returns when it is first drawn, and may be unloaded by cleanup when
++        it hasn't been drawn for a while, to be painted again. One too big for
++        a single texture is painted now.
++        """
++
++        w, h = size
++
++        if (w > self.max_texture_width) or (h > self.max_texture_height):
++            return self.load_surface(painter(), properties)
++
++        rv = Texture(size, self)
++        rv.from_painter(painter, properties)
++        return rv
++
++    def unload_lazy(self, flush):
++        """
++        Unloads textures from load_lazy that weren't drawn in the last frame,
++        least recently drawn first, until those left take up
++        config.lazy_text_idle_bytes or less, or all of them if `flush` is
++        true.
++        """
++
++        idle = [ ]
++        idle_bytes = 0
++
++        for t in self.lazy_loaded:
++            if t.loaded and t.last_used + 1 < self.cleanup_count:
++                idle.append(t)
++                idle_bytes += t.texture_width * t.texture_height * 4
++
++        limit = 0 if flush else renpy.config.lazy_text_idle_bytes
++
++        if idle_bytes <= limit:
++            return
++
++        idle.sort(key=lambda t : t.last_used)
++
++        for t in idle:
++            if idle_bytes <= limit:
++                break
++
++            idle_bytes -= t.texture_width * t.texture_height * 4
++            t.unload_lazy()
++            self.lazy_loaded.discard(t)
++
++        self.lazy_epoch += 1
++
+     def render_to_texture(self, what, properties, oversample=1.0):
+         """
+         Renders `what` to a texture.
+@@ -400,6 +452,9 @@ cdef class TextureLoader:
+ 
+         self.cleanup_count += 1
+ 
++        if self.lazy_loaded:
++            self.unload_lazy(flush)
++
+         # Expire pooled textures that weren't reused.
+         for key in list(self.rtt_pool):
+             entries = self.rtt_pool[key]
+@@ -611,6 +666,42 @@ cdef class GLTexture(GL2Model):
+ 
+         self.loader.texture_load_queue.add(self)
+ 
++    def from_painter(GLTexture self, painter, properties):
++        """
++        Called to indicate this texture should be loaded from the surface
++        `painter` returns, when it's drawn. It isn't loaded ahead of time.
++        """
++
++        self.painter = painter
++        self.properties = dict(properties)
++        self.properties["mipmap"] = self.should_have_mipmaps(properties)
++
++        self.mesh = Mesh2.texture_rectangle(
++            0.0, 0.0, self.width, self.height,
++            0.0, 0.0, 1.0, 1.0,
++            )
++
++    def unload_lazy(GLTexture self):
++        """
++        Frees a texture from from_painter, to be painted again when it's
++        drawn.
++        """
++
++        if (self.painter is None) or not self.loaded:
++            return
++
++        if self.generation == self.loader.generation:
++            if self.has_mipmaps():
++                texture_size = int(self.texture_width * self.texture_height * 4 * 1.34)
++            else:
++                texture_size = int(self.texture_width * self.texture_height * 4)
++
++            self.loader.total_texture_size -= texture_size
++            self.loader.free_list.append(self.number)
++
++        self.number = 0
++        self.loaded = False
++
+     cdef bint from_yuv_plane_pointer(GLTexture self, const unsigned char *data, int width, int height, GLenum format, bint mipmap):
+         """Uploads one tightly packed 8-bit video plane as a 2D texture."""
+ 
+@@ -1124,6 +1215,15 @@ cdef class GLTexture(GL2Model):
+ 
+     def load(self):
+ 
++        if self.painter is not None:
++            self.last_used = self.loader.cleanup_count
++
++            if self.loaded:
++                return
++
++            self.surface = self.painter()
++            self.loader.lazy_loaded.add(self)
++
+         if self.properties.get("premultiplied", False):
+             self.load_gltexture_premultiplied()
+         else:
+diff --git a/renpy/gl2/gl2uniform.pyx b/renpy/gl2/gl2uniform.pyx
+index ddf349759..48a4c4d3f 100644
+--- a/renpy/gl2/gl2uniform.pyx
++++ b/renpy/gl2/gl2uniform.pyx
+@@ -386,6 +386,10 @@ cdef class SamplerSetter(Setter):
+         # GLTexture case.
+         cdef GLTexture texture = value
+ 
++        # Drawn now, so cleanup keeps it loaded.
++        if texture.painter is not None:
++            texture.last_used = texture.loader.cleanup_count
++
+         self.set_texture(cache, texture.number)
+ 
+         cdef GLint wrap_s = GL_CLAMP_TO_EDGE
+diff --git a/renpy/text/text.py b/renpy/text/text.py
+index 23006bf8d..c132b0d04 100644
+--- a/renpy/text/text.py
++++ b/renpy/text/text.py
+@@ -24,6 +24,7 @@ from renpy.compat import PY2, basestring, bchr, bord, chr, open, pystr, range, r
+ 
+ from typing import Any, Optional, Callable
+ 
++import functools
+ import math
+ 
+ import renpy
+@@ -1037,7 +1038,28 @@ class Layout(object):
+         # A map from outline to a mesh.
+         self.mesh_displayables = []
+ 
+-        di = DrawInfo()
++        # Textures painted when they are first drawn: a long text list in a
++        # viewport, like a history screen, then paints only what scrolls into
++        # view, and the renderer may free what scrolled out and paint it
++        # again. Not with displayables in the text, as rendering needs where
++        # drawing finds them.
++        lazy_load = None
++
++        if renpy.config.lazy_text_textures:
++            lazy_load = getattr(renpy.display.draw, "load_texture_lazy", None)
++
++            if lazy_load is not None:
++                for ts, glyphs in all_seg_glyphs:
++                    if isinstance(ts, DisplayableSegment):
++                        lazy_load = None
++                        break
++
++        self.displayable_blits = None
++
++        properties = {
++            "mipmap": renpy.config.mipmap_text if (style.mipmap is None) else style.mipmap,
++            "premultiplied": True,
++        }
+ 
+         for o, color, xo, yo in self.outlines:
+             key = (o, color)
+@@ -1045,12 +1067,6 @@ class Layout(object):
+             if key in self.textures:
+                 continue
+ 
+-            if color == None:
+-                self.displayable_blits = []
+-                di.displayable_blits = self.displayable_blits
+-            else:
+-                di.displayable_blits = None
+-
+             # Create the texture.
+ 
+             tw = int(sw + o * 2)
+@@ -1060,12 +1076,11 @@ class Layout(object):
+             tw = (tw | 0x1F) + 1 if (tw & 0x1F) else tw
+             th = (th | 0x1F) + 1 if (th & 0x1F) else th
+ 
+-            surf = renpy.display.pgrender.surface((tw, th), True)
++            # In high contrast, an outline is filled with its color.
++            fill = bool(renpy.game.preferences.high_contrast and color)
+ 
+             if renpy.game.preferences.high_contrast:
+-                if color:
+-                    surf.fill(color)
+-                else:
++                if not color:
+                     prefix = style.prefix
+                     prefix_color = style.color
+                     style.set_prefix("idle_")
+@@ -1080,29 +1095,13 @@ class Layout(object):
+                         elif "selected" in style.prefix:
+                             color = (224, 255, 255, 255)
+ 
+-            di.surface = surf
+-            di.override_color = color
+-            di.outline = o
+-
+-            for ts, glyphs in all_seg_glyphs:
+-                if ts is self.end_segment:
+-                    break
+-
+-                ts.draw(glyphs, di, self.add_left, self.add_top, self)
+-
+-            if renpy.config.debug_text_alignment:
+-                self.make_alignment_grid(surf)
+-
+-            renpy.display.draw.mutated_surface(surf)
+-            tex = renpy.display.draw.load_texture(
+-                surf,
+-                properties={
+-                    "mipmap": renpy.config.mipmap_text if (style.mipmap is None) else style.mipmap,
+-                    "premultiplied": True,
+-                },
+-            )
++            if lazy_load is not None:
++                painter = functools.partial(self.paint_texture, tw, th, o, color, fill, all_seg_glyphs, False)
++                self.textures[key] = lazy_load((tw, th), painter, properties)
++                continue
+ 
+-            self.textures[key] = tex
++            surf = self.paint_texture(tw, th, o, color, fill, all_seg_glyphs, key[1] is None)
++            self.textures[key] = renpy.display.draw.load_texture(surf, properties=properties)
+ 
+         if self.textshaders:
+             depth = len(self.outlines)
+@@ -1873,6 +1872,44 @@ class Layout(object):
+ 
+         return rv
+ 
++    def paint_texture(self, tw, th, o, color, fill, all_seg_glyphs, displayable_blits):
++        """
++        Returns a `tw` x `th` surface with the text drawn into it, with
++        outline `o`, in `color` (None for the text's own colors), on a
++        background of `color` if `fill` is true. If `displayable_blits` is
++        true, the displayables in the text are listed in
++        self.displayable_blits as they're found.
++        """
++
++        surf = renpy.display.pgrender.surface((tw, th), True)
++
++        if fill:
++            surf.fill(color)
++
++        di = DrawInfo()
++        di.surface = surf
++        di.override_color = color
++        di.outline = o
++
++        if displayable_blits:
++            self.displayable_blits = []
++            di.displayable_blits = self.displayable_blits
++        else:
++            di.displayable_blits = None
++
++        for ts, glyphs in all_seg_glyphs:
++            if ts is self.end_segment:
++                break
++
++            ts.draw(glyphs, di, self.add_left, self.add_top, self)
++
++        if renpy.config.debug_text_alignment:
++            self.make_alignment_grid(surf)
++
++        renpy.display.draw.mutated_surface(surf)
++
++        return surf
++
+     def create_mesh_displayable(self, outline, tex, lines, xo, yo, depth, max_depth, ts):
+         """
+         Create a Displayable that will use a mesh to draw the text character-by-character.

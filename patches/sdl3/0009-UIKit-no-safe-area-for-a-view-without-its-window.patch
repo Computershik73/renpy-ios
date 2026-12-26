@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 27 Dec 2026 02:35:38 +0400
+Subject: [PATCH] UIKit: no safe area for a view without its window
+
+SDL_SetWindowSafeAreaInsets writes to the window it is given. UIKit tells a
+view of its insets (iOS 11 and later) whenever they change, and a view that
+was taken from its SDL window has none.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/video/uikit/SDL_uikitview.m | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/video/uikit/SDL_uikitview.m b/src/video/uikit/SDL_uikitview.m
+index 175e38e..312835e 100644
+--- a/src/video/uikit/SDL_uikitview.m
++++ b/src/video/uikit/SDL_uikitview.m
+@@ -495,6 +495,11 @@ extern int SDL_AppleTVRemoteOpenedAsJoystick;
+ - (void)safeAreaInsetsDidChange
+ {
+ #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 110000
++    // UIKit may tell a view already taken from its window (setSDLWindow:NULL).
++    if (sdlwindow == NULL) {
++        return;
++    }
++
+     // Update the safe area insets
+     if (@available(iOS 11.0, tvOS 11.0, *)) {
+         SDL_SetWindowSafeAreaInsets(sdlwindow,

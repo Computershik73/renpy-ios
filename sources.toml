@@ -79,6 +79,7 @@ patches = [
     "patches/sdl3/0006-UIKit-message-boxes-before-iOS-8-with-UIAlertView.patch",
     "patches/sdl3/0007-UIKit-a-window-turns-to-an-orientation-it-allows-whe.patch",
     "patches/sdl3/0008-UIKit-before-iOS-8-a-landscape-view-keeps-an-upright.patch",
+    "patches/sdl3/0009-UIKit-no-safe-area-for-a-view-without-its-window.patch",
 ]
 
 [sdl3_image]

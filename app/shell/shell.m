@@ -36,9 +36,12 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <dlfcn.h>
+#include <execinfo.h>
 #include <mach/mach.h>
 #include <malloc/malloc.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <sys/sysctl.h>
@@ -76,6 +79,80 @@ static void Log(const char *fmt, ...)
     }
     pthread_mutex_unlock(&g_log_lock);
     NSLog(@"RenPy: %s", text);
+}
+
+/* ---------------------------------------------------------------------------
+ * What ends the app goes to renpy-ios.log too, with where it was: iOS's own
+ * crash reports are hard to get off a device, and iOS 6 often loses them.
+ * An address is given as the library and the offset in it, which atos or
+ * the build's dSYM turn into a name. The signal is raised again after, so
+ * that iOS still writes its report. The log's lock is not taken: whoever
+ * holds it may be what crashed.
+ */
+
+static void LogStack(void *const *stack, int count)
+{
+    for (int i = 0; i < count; i++) {
+        Dl_info info;
+        if (dladdr(stack[i], &info) && info.dli_fname) {
+            const char *name = strrchr(info.dli_fname, '/');
+            fprintf(g_log, "    %s+0x%lx %s\n", name ? name + 1 : info.dli_fname,
+                    (unsigned long)((uintptr_t)stack[i] - (uintptr_t)info.dli_fbase), info.dli_sname ? info.dli_sname : "");
+        } else {
+            fprintf(g_log, "    %p\n", stack[i]);
+        }
+    }
+    fflush(g_log);
+}
+
+static void CrashSignal(int sig, siginfo_t *info, void *context)
+{
+    (void)context;
+    signal(sig, SIG_DFL);
+
+    if (g_log) {
+        void *stack[64];
+        fprintf(g_log, "crashed: signal %d, code %d, address %p, %s thread\n", sig, info->si_code, info->si_addr,
+                pthread_main_np() ? "the main" : "another");
+        LogStack(stack, backtrace(stack, 64));
+    }
+    raise(sig);
+}
+
+static void CrashException(NSException *e)
+{
+    if (!g_log) {
+        return;
+    }
+    fprintf(g_log, "crashed: %s: %s\n", e.name.UTF8String, e.reason.UTF8String);
+
+    void *stack[64];
+    int count = 0;
+    for (NSNumber *address in e.callStackReturnAddresses) {
+        if (count < 64) {
+            stack[count++] = (void *)(uintptr_t)address.unsignedLongLongValue;
+        }
+    }
+    LogStack(stack, count);
+}
+
+static void WatchCrashes(void)
+{
+    NSSetUncaughtExceptionHandler(CrashException);
+
+    // Its own stack: a stack that ran out is one of the things that end here.
+    static char alternate[64 * 1024];
+    stack_t ss = { .ss_sp = alternate, .ss_size = sizeof(alternate), .ss_flags = 0 };
+    sigaltstack(&ss, NULL);
+
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_sigaction = CrashSignal;
+    action.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT, SIGFPE };
+    for (size_t i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+        sigaction(signals[i], &action, NULL);
+    }
 }
 
 /* ---------------------------------------------------------------------------
@@ -957,6 +1034,7 @@ static int RenPyMain(int argc, char *argv[])
     Log("bundle %s", g_bundle.UTF8String);
     Log("data %s", g_data.UTF8String);
 
+    WatchCrashes();
     SetEnvironment();
     SDL_SetLogOutputFunction(LogFromSDL, NULL);
     KeepOpenGLCacheOut();

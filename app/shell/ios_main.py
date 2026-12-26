@@ -345,7 +345,10 @@ def start_test_thread():
                 now = sizes()
                 if now != last_sizes:
                     log("window, physical, drawable:", now)
-                    log("UIKit:", _renpy_ios.describe_ui())
+                    # Only when testing: it asks the system's own windows
+                    # and controllers too.
+                    if shots:
+                        log("UIKit:", _renpy_ios.describe_ui())
                     last_sizes = now
 
                 if (shots or os.path.exists(control)) and time.time() - last_shot >= interval:

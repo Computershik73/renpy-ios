@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ilya Vysotsky <il.mohoff2016@yandex.ru>
+Date: Sun, 27 Dec 2026 02:44:33 +0400
+Subject: [PATCH] AVIF: 8-bit 4:2:0 to RGBA in integers, with NEON
+
+libavif converts to RGB in floating point, a pixel at a time, when it is
+built without libyuv: 640 ms for 1920x1080 on an iPad 2, several times what
+decoding the picture takes. Nearly every AVIF picture is 8 bits a channel
+with 4:2:0 chroma: that kind goes straight to RGBA32 now, in integers, 80 ms
+on the same device. The chroma filter is libavif's, and the result differs
+from its by 1 of 255 at most.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/IMG_avif.c | 145 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 145 insertions(+)
+
+diff --git a/src/IMG_avif.c b/src/IMG_avif.c
+index fcd3227..7b62008 100644
+--- a/src/IMG_avif.c
++++ b/src/IMG_avif.c
+@@ -366,6 +366,147 @@ static void ConvertRGB16toXBGR2101010(avifRGBImage *image, SDL_Surface *surface)
+     }
+ }
+ 
++#if defined(__ARM_NEON) || defined(__ARM_NEON__)
++#include <arm_neon.h>
++#define IMG_AVIF_NEON
++#endif
++
++/* The chroma of a row at full width: each sample is 3/4 of the nearest
++ * chroma sample and 1/4 of the next nearest, across as well as down (near
++ * and far are the chroma rows nearest the row), as libavif's bilinear
++ * upsampling has it. */
++static void UpsampleChroma420(const Uint8 *SDL_RESTRICT near, const Uint8 *SDL_RESTRICT far, Uint8 *SDL_RESTRICT dst, int width)
++{
++    const int chroma = (width + 1) / 2;
++    int i;
++
++    dst[0] = (Uint8)((3 * near[0] + far[0] + 2) >> 2);
++    for (i = 0; i < chroma - 1; ++i) {
++        const int a = 3 * near[i] + far[i];
++        const int b = 3 * near[i + 1] + far[i + 1];
++        dst[2 * i + 1] = (Uint8)((3 * a + b + 8) >> 4);
++        dst[2 * i + 2] = (Uint8)((a + 3 * b + 8) >> 4);
++    }
++    if (!(width & 1)) {
++        dst[width - 1] = (Uint8)((3 * near[chroma - 1] + far[chroma - 1] + 2) >> 2);
++    }
++}
++
++/* An 8-bit 4:2:0 picture, which nearly all are, straight to RGBA32 in
++ * integers: libavif converts it in floating point, a pixel at a time, which
++ * takes a slow device most of a second for a screen of 1920x1080. Returns
++ * NULL for a picture that is something else, for libavif to convert. */
++static SDL_Surface *ConvertYUV420toRGBA32(const avifImage *image)
++{
++    float kr, kb;
++
++    if (image->depth != 8 || image->yuvFormat != AVIF_PIXEL_FORMAT_YUV420 || image->width < 2 || image->height < 2 ||
++        !image->yuvPlanes[AVIF_CHAN_U] || !image->yuvPlanes[AVIF_CHAN_V] ||
++        (image->alphaPlane && image->alphaPremultiplied)) {
++        return NULL;
++    }
++
++    switch (image->matrixCoefficients) {
++    case AVIF_MATRIX_COEFFICIENTS_BT709:
++        kr = 0.2126f;
++        kb = 0.0722f;
++        break;
++    case AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED:
++    case AVIF_MATRIX_COEFFICIENTS_BT470BG:
++    case AVIF_MATRIX_COEFFICIENTS_BT601:
++        kr = 0.299f;
++        kb = 0.114f;
++        break;
++    default:
++        return NULL;
++    }
++
++    const int width = (int)image->width;
++    const int height = (int)image->height;
++    const int last = (height + 1) / 2 - 1;
++    const bool full = (image->yuvRange == AVIF_RANGE_FULL);
++    const float kg = 1.0f - kr - kb;
++    const float yscale = full ? 1.0f : 255.0f / 219.0f;
++    const float cscale = full ? 1.0f : 255.0f / 224.0f;
++
++    // 13 bits of fraction, so that a factor stays within 16 bits.
++    const int y0 = full ? 0 : 16;
++    const int fy = (int)(yscale * 8192.0f + 0.5f);
++    const int frv = (int)(2.0f * (1.0f - kr) * cscale * 8192.0f + 0.5f);
++    const int fbu = (int)(2.0f * (1.0f - kb) * cscale * 8192.0f + 0.5f);
++    const int fgu = (int)(2.0f * kb * (1.0f - kb) / kg * cscale * 8192.0f + 0.5f);
++    const int fgv = (int)(2.0f * kr * (1.0f - kr) / kg * cscale * 8192.0f + 0.5f);
++
++    SDL_Surface *surface = SDL_CreateSurface(width, height, SDL_PIXELFORMAT_RGBA32);
++    Uint8 *chroma = (Uint8 *)SDL_malloc((size_t)width * 2);
++    if (!surface || !chroma) {
++        SDL_free(chroma);
++        SDL_DestroySurface(surface);
++        return NULL;
++    }
++
++    for (int j = 0; j < height; ++j) {
++        const int near = j / 2;
++        const int far = SDL_clamp((j & 1) ? near + 1 : near - 1, 0, last);
++        const Uint8 *SDL_RESTRICT y = image->yuvPlanes[AVIF_CHAN_Y] + (size_t)j * image->yuvRowBytes[AVIF_CHAN_Y];
++        const Uint8 *SDL_RESTRICT u = chroma;
++        const Uint8 *SDL_RESTRICT v = chroma + width;
++        Uint8 *SDL_RESTRICT dst = (Uint8 *)surface->pixels + (size_t)j * surface->pitch;
++
++        for (int c = 0; c < 2; ++c) {
++            const Uint8 *plane = image->yuvPlanes[AVIF_CHAN_U + c];
++            const size_t stride = image->yuvRowBytes[AVIF_CHAN_U + c];
++            UpsampleChroma420(plane + near * stride, plane + far * stride, chroma + c * width, width);
++        }
++
++        int i = 0;
++#ifdef IMG_AVIF_NEON
++        const uint8x8_t vy0 = vdup_n_u8((Uint8)y0);
++        const uint8x8_t v128 = vdup_n_u8(128);
++        uint8x8x4_t rgba;
++        rgba.val[3] = vdup_n_u8(255);
++        for (; i + 8 <= width; i += 8) {
++            const int16x8_t l = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(y + i), vy0));
++            const int16x8_t cu = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(u + i), v128));
++            const int16x8_t cv = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(v + i), v128));
++            const int32x4_t l0 = vmull_n_s16(vget_low_s16(l), (Sint16)fy);
++            const int32x4_t l1 = vmull_n_s16(vget_high_s16(l), (Sint16)fy);
++#define CHANNEL(low, high) vqmovun_s16(vcombine_s16(vqrshrn_n_s32(low, 13), vqrshrn_n_s32(high, 13)))
++            rgba.val[0] = CHANNEL(vmlal_n_s16(l0, vget_low_s16(cv), (Sint16)frv),
++                                  vmlal_n_s16(l1, vget_high_s16(cv), (Sint16)frv));
++            rgba.val[1] = CHANNEL(vmlsl_n_s16(vmlsl_n_s16(l0, vget_low_s16(cu), (Sint16)fgu), vget_low_s16(cv), (Sint16)fgv),
++                                  vmlsl_n_s16(vmlsl_n_s16(l1, vget_high_s16(cu), (Sint16)fgu), vget_high_s16(cv), (Sint16)fgv));
++            rgba.val[2] = CHANNEL(vmlal_n_s16(l0, vget_low_s16(cu), (Sint16)fbu),
++                                  vmlal_n_s16(l1, vget_high_s16(cu), (Sint16)fbu));
++#undef CHANNEL
++            vst4_u8(dst + 4 * i, rgba);
++        }
++#endif
++        for (; i < width; ++i) {
++            const int l = (y[i] - y0) * fy + 4096;
++            const int cu = u[i] - 128;
++            const int cv = v[i] - 128;
++            const int r = (l + cv * frv) >> 13;
++            const int g = (l - cu * fgu - cv * fgv) >> 13;
++            const int b = (l + cu * fbu) >> 13;
++            dst[4 * i + 0] = (Uint8)SDL_clamp(r, 0, 255);
++            dst[4 * i + 1] = (Uint8)SDL_clamp(g, 0, 255);
++            dst[4 * i + 2] = (Uint8)SDL_clamp(b, 0, 255);
++            dst[4 * i + 3] = 255;
++        }
++
++        if (image->alphaPlane) {
++            const Uint8 *SDL_RESTRICT a = image->alphaPlane + (size_t)j * image->alphaRowBytes;
++            for (i = 0; i < width; ++i) {
++                dst[4 * i + 3] = a[i];
++            }
++        }
++    }
++
++    SDL_free(chroma);
++    return surface;
++}
++
+ /* Load a AVIF type image from an SDL datasource */
+ SDL_Surface *IMG_LoadAVIF_IO(SDL_IOStream *src)
+ {
+@@ -499,6 +640,10 @@ SDL_Surface *IMG_LoadAVIF_IO(SDL_IOStream *src)
+         }
+     }
+ 
++    if (!surface) {
++        surface = ConvertYUV420toRGBA32(image);
++    }
++
+     if (!surface) {
+         avifRGBImage rgb;
+ 

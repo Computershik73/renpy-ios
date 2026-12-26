@@ -6,7 +6,7 @@
 #     look for them;
 #   - CPython's configure for each slice (pyconfig.h), and what the host
 #     Python generates for it once (build/python/gen);
-#   - OpenSSL, libffi, xz and FFmpeg, by their own build systems, for each
+#   - OpenSSL, libffi, xz, dav1d and FFmpeg, by their own build systems, for each
 #     slice, into build/<slice>/lib and build/<slice>/include;
 #   - Cython's C for Ren'Py's modules;
 #   - the bundle but its executable (build/stage: Python's library and
@@ -60,14 +60,14 @@ build/python/arm64/pyconfig.h: $(PYTHON_CONFIG_INPUTS)
 	bash tools/python-configure.sh $(SRC_python) arm64 build/python/arm64
 
 # ---------------------------------------------------------------------------
-# OpenSSL, libffi, xz and FFmpeg, by their own build systems.
+# OpenSSL, libffi, xz, dav1d and FFmpeg, by their own build systems.
 #
 # libffi's closures (trampoline tables, as iOS allows no writable code) are
 # laid out by PAGE_MAX_SIZE and PAGE_MAX_SHIFT, which the SDKs before iOS 8
 # lack: 16 KB, the largest page of an ARM iOS device.
 
 FFMPEG_LIBS := libavformat.a libavcodec.a libswresample.a libswscale.a libavutil.a
-native: $(foreach s,$(SLICES),build/$(s)/lib/libssl.a build/$(s)/lib/libffi.a build/$(s)/lib/liblzma.a \
+native: $(foreach s,$(SLICES),build/$(s)/lib/libssl.a build/$(s)/lib/libffi.a build/$(s)/lib/liblzma.a build/$(s)/lib/libdav1d.a \
                               $(addprefix build/$(s)/lib/,$(FFMPEG_LIBS)))
 
 build/%/lib/libssl.a: tools/openssl-build.sh
@@ -82,6 +82,9 @@ build/%/lib/liblzma.a: tools/autotools-build.sh
 	bash tools/autotools-build.sh xz $(SRC_xz) $* build/$* \
 		--disable-xz --disable-xzdec --disable-lzmadec --disable-lzmainfo \
 		--disable-scripts --disable-doc --disable-nls
+
+build/%/lib/libdav1d.a: tools/dav1d-build.sh
+	bash tools/dav1d-build.sh $(SRC_dav1d) $* build/$*
 
 # FFmpeg 4.3.1, the version and codecs renpy-build uses: its configure picks
 # the sources from the codec list.

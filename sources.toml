@@ -37,6 +37,18 @@ url = "https://storage.googleapis.com/downloads.webmproject.org/releases/webp/li
 sha256 = "e4ab7009bf0629fd11982d4c2aa83964cf244cffba7347ecd39019a9e38c4564"
 strip = 1
 
+# AVIF pictures (AV1 key frames), which games also ship named .png and .jpg:
+# libavif reads the file, dav1d decodes it.
+[dav1d]
+url = "https://downloads.videolan.org/pub/videolan/dav1d/1.5.1/dav1d-1.5.1.tar.xz"
+sha256 = "401813f1f89fa8fd4295805aa5284d9aed9bc7fc1fdbe554af4292f64cbabe21"
+strip = 1
+
+[libavif]
+url = "https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.3.0.tar.gz"
+sha256 = "0a545e953cc049bf5bcf4ee467306a2f113a75110edf59e61248873101cd26c1"
+strip = 1
+
 [brotli]
 url = "https://github.com/google/brotli/archive/refs/tags/v1.1.0.tar.gz"
 sha256 = "e720a6ca29428b803f4ad165371771f5398faba397edf6778837a18599ea13ff"
@@ -86,6 +98,9 @@ patches = [
 url = "https://github.com/libsdl-org/SDL_image/releases/download/release-3.4.0/SDL3_image-3.4.0.tar.gz"
 sha256 = "2ceb75eab4235c2c7e93dafc3ef3268ad368ca5de40892bf8cffdd510f29d9d8"
 strip = 1
+patches = [
+    "patches/sdl3_image/0001-AVIF-8-bit-4-2-0-to-RGBA-in-integers-with-NEON.patch",
+]
 
 [python]
 url = "https://www.python.org/ftp/python/3.12.8/Python-3.12.8.tar.xz"

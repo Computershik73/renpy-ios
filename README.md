@@ -95,7 +95,7 @@ offered for unpacking: iTunes copies files more willingly than folders. Saves go
 
 | Need | Solution |
 |---|---|
-| **The build** | Theos: every library is a Theos static library (`theos/*.mk`, an explicit source list with the flags of each group), linked into the app by path, with Theos's clang 11. What picks its own sources -- FFmpeg's, OpenSSL's, libffi's and xz's build systems, CPython's configure for `pyconfig.h` -- runs first ([`tools/prepare.mk`](tools/prepare.mk)), with Cython, the staged bundle and the icons. Theos links, signs with ldid and makes the rootful deb; [`tools/package.sh`](tools/package.sh) the rootless deb and the ipa. |
+| **The build** | Theos: every library is a Theos static library (`theos/*.mk`, an explicit source list with the flags of each group), linked into the app by path, with Theos's clang 11. What picks its own sources -- FFmpeg's, dav1d's, OpenSSL's, libffi's and xz's build systems, CPython's configure for `pyconfig.h` -- runs first ([`tools/prepare.mk`](tools/prepare.mk)), with Cython, the staged bundle and the icons. Theos links, signs with ldid and makes the rootful deb; [`tools/package.sh`](tools/package.sh) the rootless deb and the ipa. |
 | **Two cpus** | Two slices (Theos's architectures) and a fat executable. Each slice has three SDKs: the oldest with its cpu for every C library (armv7: 5.1, arm64: 7.1), so that a function its first iOS lacks fails to compile; a newer one for the Objective-C, with `-Werror=unguarded-availability` (armv7: 9.3; arm64: 16.5, so that SDL's code for today's devices -- scenes, safe areas, fast screens, the pointer -- is in); and the link (armv7: 6.1, whose armv7 libraries are real; arm64: 16.5). CPython and FFmpeg are configured for each slice. |
 | **The first iOS of each cpu, checked** | `tools/check-imports.py` looks up every strong import of each slice in its oldest SDK's own libraries, by their export tries and with what they re-export, and every library the slice loads: armv7's 740 in iOS 5.1, arm64's 733 in iOS 7.1. AVFoundation's AVFAudio is iOS 9's, so the arm64 slice keeps it behind its umbrella (`-no_implicit_dylibs`). armv7 starts at `crt1.3.1.o`, as an iOS 5 executable must. |
 | **SDL3 on iOS 5** | SDL 3.4.8 wants iOS 11. [`patches/sdl3`](patches/sdl3): what iOS 10-13 brought (scenes, the pointer, presses, safe areas, EDR, frame rate ranges) is left out of a build with an old SDK, and behind runtime checks in the arm64 build; what iOS 6-9 brought is used behind a runtime check with the older way otherwise (`CADisplayLink.frameInterval`, the screen's `scale`, Info.plist's orientations, `shouldAutorotateToInterfaceOrientation:`, the APPLE multisample extension, UIAlertView before UIAlertController); CoreAudio's session works the iOS 5 way (`setCategory:`, the C session's mix-with-others, the session delegate's interruptions). The iOS 7 MFi joystick driver is left out. |
@@ -109,6 +109,7 @@ offered for unpacking: iTunes copies files more willingly than folders. Saves go
 | **Leaving the screen** | The shell asks iOS for background time when the app resigns being active; Ren'Py saves, then tells the shell, which gives the time back. |
 | **Every screen** | Launch images for every iPhone and iPad of iOS 7 to 13, and `UILaunchScreen` from iOS 14, give each device its own resolution, without a storyboard. |
 | **Memory** | Devices have 256 MB to 1 GB. Ren'Py's image cache, 400 MB on a PC, is an eighth of the device's memory here. |
+| **Pictures** | PNG, JPEG, WebP and AVIF, by what a file holds rather than by its name: games also ship AVIF and WebP pictures named `.png`. AVIF is libavif's and dav1d's, with NEON; an 8-bit 4:2:0 picture goes to RGB in integers (`patches/sdl3_image`), 1920x1080 in about 80 ms on an iPad 2. |
 | **Movies** | FFmpeg with its NEON code. A device that falls behind a movie gets it decoded with less work (renpy-w10m's: first without the loop filter, then without frames nothing refers to). |
 
 ## Layout
@@ -122,7 +123,7 @@ config/               configuration headers of SDL, FreeType, FriBidi and libjpe
 Makefile              the build (Theos): the slices, their SDKs, the app, the packages
 theos/                one Theos static library per file (theos/libpython3_12.mk...)
 sources.toml          the third-party sources: versions, hashes, patches
-patches/<name>/       the port as git format-patch files over each release (renpy, python, sdl3, ffmpeg)
+patches/<name>/       the port as git format-patch files over each release (renpy, python, sdl3, sdl3_image, ffmpeg)
 tools/build.sh        the sources, tools/prepare.mk, then Theos (see the script)
 tools/sources.py      downloads, checks and patches the sources (~/.cache/renpy-ios/src)
 tools/prepare.mk      what Theos's build needs first: configures, FFmpeg, OpenSSL, the stage
@@ -241,6 +242,6 @@ Public License, version 3 ([`LICENSE`](LICENSE)).
 
 What it builds on keeps its own license, and its authors' notices stay in their files: Ren'Py
 (MIT), SDL (zlib), CPython (PSF), FFmpeg and FriBidi (LGPL 2.1 or later), FreeType (the FreeType
-License), HarfBuzz, libpng, libjpeg-turbo, libwebp, zlib, bzip2, Brotli, assimp, libffi and six
+License), HarfBuzz, libpng, libjpeg-turbo, libwebp, libavif, dav1d, zlib, bzip2, Brotli, assimp, libffi and six
 (MIT- and BSD-style licenses), OpenSSL (Apache 2.0), certifi (MPL 2.0), SQLite and xz's liblzma
 (public domain). All of them may be combined with GPLv3 code. Theos, the build system, is GPLv3.

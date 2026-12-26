@@ -111,6 +111,7 @@ include theos/libbz2.mk
 include theos/libpng16.mk
 include theos/libjpeg.mk
 include theos/libwebp.mk
+include theos/libavif.mk
 include theos/libbrotli.mk
 include theos/libfreetype.mk
 include theos/libfribidi.mk
@@ -137,7 +138,7 @@ app/shell/shell.m_CFLAGS = -fobjc-arc -Ibuild/$(THEOS_CURRENT_ARCH)/include
 app/shell/video.m_CFLAGS = -fobjc-arc -Ibuild/$(THEOS_CURRENT_ARCH)/include
 
 # Theos's static libraries are in this slice's object directory; OpenSSL,
-# libffi, xz and FFmpeg in build/<slice>/lib (tools/prepare.mk).
+# libffi, xz, dav1d and FFmpeg in build/<slice>/lib (tools/prepare.mk).
 THEOS_LIB = $(THEOS_OBJ_DIR)/$(1).a
 NATIVE_LIB = build/$(THEOS_CURRENT_ARCH)/lib/$(1).a
 
@@ -146,8 +147,8 @@ RenPy_LDFLAGS = $(SLICE_TARGET) -isysroot $(SDK_LINK) \
 	$(call THEOS_LIB,librenpy) $(call THEOS_LIB,libpython3_12) \
 	$(call THEOS_LIB,libSDL3_image) $(call THEOS_LIB,libSDL3) \
 	$(foreach l,libavformat libavcodec libswscale libswresample libavutil,$(call NATIVE_LIB,$(l))) \
-	$(foreach l,libassimp libharfbuzz libfreetype libfribidi libpng16 libjpeg libwebp libbrotli libbz2 libz,$(call THEOS_LIB,$(l))) \
-	$(foreach l,libssl libcrypto libffi liblzma,$(call NATIVE_LIB,$(l))) \
+	$(foreach l,libassimp libharfbuzz libfreetype libfribidi libpng16 libjpeg libwebp libavif libbrotli libbz2 libz,$(call THEOS_LIB,$(l))) \
+	$(foreach l,libdav1d libssl libcrypto libffi liblzma,$(call NATIVE_LIB,$(l))) \
 	$(call THEOS_LIB,libsqlite3) \
 	-lc++ -lobjc \
 	-framework CoreFoundation -framework Foundation -framework UIKit \

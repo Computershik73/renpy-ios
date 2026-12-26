@@ -350,6 +350,10 @@ style ios_remove is default:
     padding (24, 0)
     yfill True
 
+style ios_saves_button is ios_remove:
+    background Solid("#33426b")
+    hover_background Solid("#465a92")
+
 style ios_dialog is default:
     background Solid("#26314f")
     padding (40, 30)
@@ -418,14 +422,14 @@ screen ios_launcher():
 
                 for name, path in ios_games:
 
-                    # The row is the game's button; Remove sits over its
-                    # right end, as tall as the row (fit_first).
+                    # The row is the game's button; Saves and Remove sit over
+                    # its right end, as tall as the row (fit_first).
                     fixed:
                         fit_first True
 
                         button:
                             style "ios_button"
-                            right_padding (170 if ios_removable(path) else 30)
+                            right_padding (300 if ios_removable(path) else 160)
                             action Function(ios_start, path)
 
                             vbox:
@@ -435,14 +439,24 @@ screen ios_launcher():
                                 if ios_vt:
                                     text ios_vt style "ios_small" color "#ffd27f" substitute False
 
-                        if ios_removable(path):
-                            textbutton "Remove":
-                                style "ios_remove"
+                        hbox:
+                            xalign 1.0
+                            spacing 4
+
+                            textbutton "Saves":
+                                style "ios_saves_button"
                                 text_style "ios_small"
-                                text_color "#f0c8d0"
+                                text_color "#c9d4f0"
                                 text_yalign 0.5
-                                xalign 1.0
-                                action Show("ios_confirm_remove", name=name, path=path)
+                                action Show("ios_saves", name=name, path=path)
+
+                            if ios_removable(path):
+                                textbutton "Remove":
+                                    style "ios_remove"
+                                    text_style "ios_small"
+                                    text_color "#f0c8d0"
+                                    text_yalign 0.5
+                                    action Show("ios_confirm_remove", name=name, path=path)
 
                 for zpath in ios_zips:
                     textbutton ("Unpack " + os.path.basename(zpath)):

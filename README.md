@@ -89,7 +89,10 @@ The launcher also finds games put there by hand:
 
 A `.zip` of a game in `Documents`, `Documents/Inbox`, `Documents/RenPy` or `Media/RenPy` is
 offered for unpacking: iTunes copies files more willingly than folders. Saves go to
-`Documents/RenPy/saves/<game>`.
+`Documents/RenPy/saves/<game>`. **Saves** in a
+game's row clears them: where the game was left, which it goes back to by itself (for a
+game that comes back to an error), the autosaves, the player's saves, and the settings
+and progress.
 
 ## How Ren'Py runs on iOS 5
 

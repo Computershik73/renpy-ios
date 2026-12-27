@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- Out of the sandbox where the installer honours it (TrollStore, a
+	<!-- The ipa's 32-bit slice (entitlements-ipa-arm64.plist has the 64-bit
+	     one's). Out of the sandbox where the installer honours it (TrollStore, a
 	     jailbreak's AppSync), so that the launcher's file browser sees the
 	     whole device; a signing service drops it, and the app keeps to its
 	     sandbox. Its container stays, for iTunes' file sharing. -->

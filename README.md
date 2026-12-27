@@ -138,7 +138,8 @@ tools/check-signature.py  every slice's signatures: SHA-1 and SHA-256, XML and D
 tools/gen-*-mk.py     theos/libpython3_12.mk, librenpy.mk, libassimp.mk from the projects' own builds
 tools/patch-tree.sh   a third-party tree to change patches in (work/src/<name>)
 engine/renpy          the Ren'Py tree (not in this repo; see below)
-build/                what the build makes; build/*.deb and build/RenPy.ipa
+build/                what the build makes; build/*.deb, build/RenPy.ipa
+                      and build/RenPy-arm64.ipa (the 64-bit slice alone)
 ```
 
 ## Build
@@ -230,7 +231,9 @@ changing one:
 ## Limitations
 
 - Run on an iPad 2 (iOS 6.1.3) and an iPhone 4 (iOS 7.1.2). On a 64-bit iPad with iOS 14.8 the
-  app closes as it starts, for a reason not found yet; `renpy-ios.log` says what ended it.
+  releases up to 8.7.0.57 closed as they started: outside the sandbox, iOS 14 and later let an
+  app use the GPU only when its entitlements name the GPU's drivers. They do now; not yet
+  confirmed on that iPad.
 - Movies inside .rpa archives, and H.264 movies (no H.264 decoder in this ffmpeg), get no
   hardware copy.
 - Ren'Py draws over the whole screen, and knows nothing of the notch and the home indicator of

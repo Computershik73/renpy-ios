@@ -53,8 +53,15 @@ init -8 python:
                 except OSError:
                     pass
 
-                if os.path.exists(dst + ".failed"):
-                    continue
+                # One that can't be made over isn't tried at every start. But
+                # "no pixel buffer" is the system's refusal, not the movie's
+                # fault (iOS 14, before the app asked for IOSurface).
+                try:
+                    with open(dst + ".failed") as f:
+                        if f.read() != "no pixel buffer":
+                            continue
+                except OSError:
+                    pass
 
                 rv.append((name, src, dst))
 

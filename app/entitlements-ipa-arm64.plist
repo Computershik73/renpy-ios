@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- The ipa's 64-bit slice. As entitlements-ipa.plist has it for the
+	     32-bit one: out of the sandbox where the installer honours it
+	     (TrollStore, AppSync), its container kept; a signing service drops
+	     all of this, and the app keeps to its sandbox. On newer iOS that
+	     takes platform-application, and leave to reach its own container. -->
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.no-sandbox</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+	<key>com.apple.private.security.storage.MobileDocuments</key>
+	<true/>
+	<!-- iOS 14 and later let an app outside the sandbox open only the
+	     kernel's drivers it names: the GPU (without it no OpenGL ES context
+	     is made) and IOSurface (no pixel buffer). The list is what other
+	     such apps name -- UTM, PPSSPP, Dolphin, Reynard. -->
+	<key>com.apple.security.iokit-user-client-class</key>
+	<array>
+		<string>AGXCommandQueue</string>
+		<string>AGXDevice</string>
+		<string>AGXDeviceUserClient</string>
+		<string>AGXSharedUserClient</string>
+		<string>IOAccelContext</string>
+		<string>IOAccelContext2</string>
+		<string>IOAccelDevice</string>
+		<string>IOAccelDevice2</string>
+		<string>IOAccelSharedUserClient</string>
+		<string>IOAccelSharedUserClient2</string>
+		<string>IOAccelSubmitter2</string>
+		<string>IOMobileFramebufferUserClient</string>
+		<string>IOSurfaceRootUserClient</string>
+	</array>
+	<key>get-task-allow</key>
+	<true/>
+</dict>
+</plist>

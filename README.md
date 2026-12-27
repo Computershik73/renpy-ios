@@ -229,7 +229,8 @@ changing one:
 
 ## Limitations
 
-- Run only on an iPad 2 (iOS 6.1.3) and an iPhone 4 (iOS 7.1.2) so far; no 64-bit device yet.
+- Run on an iPad 2 (iOS 6.1.3) and an iPhone 4 (iOS 7.1.2). On a 64-bit iPad with iOS 14.8 the
+  app closes as it starts, for a reason not found yet; `renpy-ios.log` says what ended it.
 - Movies inside .rpa archives, and H.264 movies (no H.264 decoder in this ffmpeg), get no
   hardware copy.
 - Ren'Py draws over the whole screen, and knows nothing of the notch and the home indicator of

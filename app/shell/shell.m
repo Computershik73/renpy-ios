@@ -1019,6 +1019,34 @@ static int RunIosMain(void)
     return rv;
 }
 
+/* Ren'Py gave up: why, on the screen. It ends with status 1 and its reason
+ * in log.txt, which looks like a crash to whoever started it. The reason is
+ * the last line there. */
+static void ShowFailure(void)
+{
+    NSString *log = [NSString stringWithContentsOfFile:[g_data stringByAppendingPathComponent:@"log.txt"]
+                                              encoding:NSUTF8StringEncoding
+                                                 error:nil];
+    NSString *reason = @"";
+    for (NSString *line in [log componentsSeparatedByString:@"\n"]) {
+        // After the time.
+        NSString *text = line.length > 13 ? [line substringFromIndex:13] : @"";
+        if ([text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]].length) {
+            reason = text;
+        }
+    }
+
+    // How long a step took says nothing.
+    if ([reason hasSuffix:@" ms"] && [reason rangeOfString:@" took "].location != NSNotFound) {
+        reason = @"It gave no reason.";
+    }
+
+    NSString *message = [NSString stringWithFormat:@"%@\n\nMore is in log.txt and renpy-ios.log, in %@", reason, g_data];
+    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Ren'Py could not start", message.UTF8String, NULL)) {
+        Log("no message box: %s", SDL_GetError());
+    }
+}
+
 static int RenPyMain(int argc, char *argv[])
 {
     (void)argc;
@@ -1091,6 +1119,9 @@ static int RenPyMain(int argc, char *argv[])
 
     int rv = RunIosMain();
     Log("Ren'Py returned %d", rv);
+    if (rv != 0 && !g_background) {
+        ShowFailure();
+    }
 
     g_heartbeat = 0;
     pthread_join(heartbeat, NULL);
